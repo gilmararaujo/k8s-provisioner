@@ -18,13 +18,15 @@ Kubernetes cluster provisioner written in Go for lab environments. Supports macO
 | Service Mesh | Istio 1.31.3 + Kiali 2.33.0 |
 | TLS / Certificates | cert-manager v1.21.2 |
 | Storage | NFS Server + Dynamic Provisioner |
+| Backup | SeaweedFS S3 4.53 (storage node) + etcd snapshot timer + Velero 1.18.2 (plugin-for-aws 1.14.1) |
 | Secrets Management | HashiCorp Vault 2.2.1 (TLS) |
 | Lab DNS | CoreDNS 1.15.0 + etcd 3.7.3 (storage node) + ExternalDNS 0.23.0 |
 | Secrets Sync | Vault Secrets Operator (VSO) 1.6 |
+| Encryption at rest | Kubernetes Secrets in etcd via Vault KMS (Transit; vault-kubernetes-kms 1.4.0) |
 | Autoscaling | HPA (native) + VPA 1.8.1 + KEDA 2.21 |
 | Metrics | Metrics Server + Prometheus Operator 0.94.1 |
 | Monitoring | Prometheus 3.15.1 + Alertmanager 0.34.1 + Grafana 13.2.4 + node-exporter 1.12.1 + blackbox_exporter 0.29.1 |
-| Lab dashboard | `k8s-lab` in Grafana: workload resources, DNS SLOs, DNS, certificate expiry |
+| Lab dashboard | `k8s-lab` in Grafana: workload resources, SLOs, DNS, certificates, control plane, storage, security |
 | Logging | Loki 3.7.9 + Grafana Alloy 1.21.1 |
 | Tracing | Grafana Tempo 3.1.1 + OpenTelemetry Collector 0.163.2 |
 | Identity Provider | Keycloak 26.8.1 + PostgreSQL 18 |
@@ -153,8 +155,8 @@ assumes a trusted operator and a trusted local network; nothing is exposed to th
 internet. The following are **deliberate, accepted trade-offs** for that context — they
 are decisions, not oversights — and would need hardening before handling real user data:
 
-- **No TLS on the Keycloak↔Postgres connection** and **no encryption at rest** for the
-  Postgres data (it lives on a plaintext NFS export). Anyone with in-cluster network
+- **No TLS on the Keycloak↔Postgres connection**, and the **Postgres data is not encrypted at rest**
+  (it lives on a plaintext NFS export; note that Kubernetes Secrets in etcd *are* encrypted via Vault KMS). Anyone with in-cluster network
   position or node/NFS filesystem access could read identity data. *Hardening path:* an
   Istio `PeerAuthentication` scoped to the Postgres workload (mTLS) and an encrypted
   StorageClass.
@@ -168,7 +170,8 @@ are decisions, not oversights — and would need hardening before handling real 
   serve self-signed certificates kubeadm does not issue from the CA, so their scrape is not
   verified either (it still needs the Prometheus token), and etcd's metrics port is plain HTTP
   (metrics only). Kubelet and apiserver traffic *is* verified (see [Kubelet TLS](#kubelet-tls)).
-- **No database backups, audit logging, or retention/erasure policy**, and the Keycloak
+- **No logical database backups (`pg_dump`), audit logging, or retention/erasure policy** (Velero
+  backs up cluster resources and PV data, but there is no Postgres-native dump), and the Keycloak
   app uses the owning Postgres account (no least-privilege runtime role). Appropriate for
   ephemeral lab data; not for production.
 
