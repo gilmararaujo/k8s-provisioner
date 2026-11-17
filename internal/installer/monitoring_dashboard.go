@@ -26,6 +26,8 @@ var (
 	storageSection []byte
 	//go:embed dashboards/security.json
 	securitySection []byte
+	//go:embed dashboards/runtime-security.json
+	runtimeSecuritySection []byte
 )
 
 // The lab dashboard: one screen, one collapsible row per concern. The Resources
@@ -91,6 +93,11 @@ func (m *Monitoring) labDashboardSections() [][]byte {
 	if loki {
 		sections = append(sections, securitySection)
 	}
+	// Runtime security needs both the metrics (always scraped) and the events,
+	// which only reach the dashboard's logs panel when Loki collects them.
+	if m.config.TetragonEnabled() && loki {
+		sections = append(sections, runtimeSecuritySection)
+	}
 	if labDNS && m.config.ExternalDNSEnabled() && loki {
 		sections = append(sections, labDNSLogsSection)
 	}
@@ -132,8 +139,8 @@ func buildLabDashboard(resourceReview []byte, timezone string, sections ...[]byt
 	d["panels"] = panels
 	d["uid"] = labDashboardUID
 	d["title"] = "k8s-lab"
-	d["tags"] = []string{"k8s-lab", "kubernetes", "resources", "dns", "certificates", "control-plane", "security"}
-	d["description"] = "Lab overview: workload resources, DNS SLOs, cluster and lab DNS, certificate expiry, control plane health and API server audit."
+	d["tags"] = []string{"k8s-lab", "kubernetes", "resources", "dns", "certificates", "control-plane", "security", "runtime-security"}
+	d["description"] = "Lab overview: workload resources, DNS SLOs, cluster and lab DNS, certificate expiry, control plane health, API server audit and kernel runtime security."
 	// The lab is rebuilt often; a week-long default range is mostly empty.
 	d["time"] = map[string]string{"from": "now-6h", "to": "now"}
 	// The lab's timezone, not the viewer's browser (upstream: "browser").

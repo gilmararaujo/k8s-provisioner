@@ -307,7 +307,7 @@ type workloadStep struct {
 func (p *Provisioner) workloadSteps() []workloadStep {
 	enabledMonitoring := func(c *config.Config) bool { return c.Components.Monitoring == "prometheus-stack" }
 
-	return append([]workloadStep{
+	return append(append([]workloadStep{
 		{
 			build: func(c *config.Config, e executor.CommandExecutor) installer.Installer {
 				return installer.NewMetalLB(c, e)
@@ -433,7 +433,24 @@ func (p *Provisioner) workloadSteps() []workloadStep {
 			},
 			fatal: true,
 		},
-	}, p.backupSteps()...)
+	}, p.securitySteps()...), p.backupSteps()...)
+}
+
+// securitySteps run after the core workloads (they rely on the monitoring stack
+// and Loki being up to surface metrics and events), split out so workloadSteps
+// stays within the function-length limit.
+func (p *Provisioner) securitySteps() []workloadStep {
+	return []workloadStep{
+		{
+			// Tetragon (eBPF runtime security): process/file/network observability
+			// and in-kernel enforcement. Not fatal — a failure skips runtime
+			// security rather than aborting the run.
+			enabled: (*config.Config).TetragonEnabled,
+			build: func(c *config.Config, e executor.CommandExecutor) installer.Installer {
+				return installer.NewTetragon(c, e)
+			},
+		},
+	}
 }
 
 // backupSteps are the backup installers, split out so workloadSteps stays within

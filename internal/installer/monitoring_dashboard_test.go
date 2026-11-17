@@ -96,6 +96,11 @@ func TestLabDashboardSections_FollowConfig(t *testing.T) {
 	assert.Equal(t, [][]byte{slosSection, clusterDNSSection, labDNSSection, certificatesSection, controlPlaneSection, storageSection, securitySection, labDNSLogsSection},
 		m.labDashboardSections(), "the collapsed change log goes last")
 
+	cfg.Components.RuntimeSecurity = "tetragon"
+	assert.Equal(t, [][]byte{slosSection, clusterDNSSection, labDNSSection, certificatesSection, controlPlaneSection, storageSection, securitySection, runtimeSecuritySection, labDNSLogsSection},
+		m.labDashboardSections(), "runtime security sits after the audit section, before the change log")
+	cfg.Components.RuntimeSecurity = ""
+
 	cfg.Nodes = nil // no storage node, no lab DNS
 	assert.Equal(t, [][]byte{slosSection, clusterDNSSection, certificatesSection, controlPlaneSection, securitySection}, m.labDashboardSections())
 }

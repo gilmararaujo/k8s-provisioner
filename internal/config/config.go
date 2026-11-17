@@ -139,6 +139,7 @@ type VersionsConfig struct {
 	Seaweedfs          string `yaml:"seaweedfs"`          // SeaweedFS S3 backup store on the storage node (read by vagrant/Vagrantfile)
 	Velero             string `yaml:"velero"`             // Velero Helm chart version
 	VeleroPluginAWS    string `yaml:"velero_plugin_aws"`  // velero-plugin-for-aws image tag (S3/SeaweedFS object store)
+	Tetragon           string `yaml:"tetragon"`           // Tetragon Helm chart (eBPF runtime security)
 }
 
 type NetworkConfig struct {
@@ -176,6 +177,11 @@ type ComponentsConfig struct {
 	// by Vault's Transit engine; "none" (or empty) leaves Secrets unencrypted in
 	// etcd. Requires vault.enabled.
 	EtcdEncryption string `yaml:"etcd_encryption"`
+
+	// RuntimeSecurity: "tetragon" installs Tetragon (eBPF runtime security) for
+	// process/file/network observability and in-kernel enforcement; "none" (or
+	// empty) skips it. Complements the API server audit log.
+	RuntimeSecurity string `yaml:"runtime_security"`
 }
 
 type KarporAIConfig struct {
@@ -520,6 +526,11 @@ func (c *Config) VaultCACert() string {
 // Vault's KMS, should be configured.
 func (c *Config) EtcdEncryptionEnabled() bool {
 	return c.Components.EtcdEncryption == "vault-kms"
+}
+
+// TetragonEnabled reports whether Tetragon runtime security should be installed.
+func (c *Config) TetragonEnabled() bool {
+	return c.Components.RuntimeSecurity == "tetragon"
 }
 
 // EtcdBackupEnabled reports whether the control-plane etcd snapshot timer should
