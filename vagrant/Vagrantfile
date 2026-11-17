@@ -269,7 +269,12 @@ export VAULT_CACERT=/etc/vault.d/tls/ca.crt
 INIT=/etc/vault.d/vault-init.json
 [ -f "$INIT" ] || { echo "vault-init.json absent; Vault not initialized yet"; exit 0; }
 status() { vault status -format=json 2>/dev/null; }
-field()  { printf '%s' "$1" | python3 -c "import json,sys;print(json.load(sys.stdin)[\"$2\"])" 2>/dev/null; }
+# NOTE: this runs inside an outer Ruby `<<-SHELL` heredoc, which turns \" into "
+# before Vagrant ever sends the script to the guest. So the JSON key must NOT be
+# quoted with \" (that would become print(...[sealed]) -> NameError, silenced by
+# 2>/dev/null, making field() always empty and auto-unseal never fire). Pass the
+# key as an argv with single-quoted Python, which has no backslashes to mangle.
+field()  { printf '%s' "$1" | python3 -c 'import json,sys;print(json.load(sys.stdin).get(sys.argv[1], ""))' "$2" 2>/dev/null; }
 s=""
 for _ in $(seq 1 30); do
   s=$(status)
@@ -283,7 +288,7 @@ while IFS= read -r key; do
   vault operator unseal "$key" >/dev/null 2>&1
   s=$(status)
   [ "$(field "$s" sealed)" = "False" ] && break
-done < <(python3 -c 'import json;print("\n".join(json.load(open("/etc/vault.d/vault-init.json"))["keys"][:3]))')
+done < <(python3 -c 'import json;[print(k) for k in json.load(open("/etc/vault.d/vault-init.json"))["keys"][:3]]')
 if [ "$(field "$s" sealed)" = "False" ]; then echo "vault unsealed"; else echo "vault still sealed after applying stored keys" >&2; exit 1; fi
 VAULTUNSEAL
           chmod 755 /usr/local/bin/vault-unseal.sh
