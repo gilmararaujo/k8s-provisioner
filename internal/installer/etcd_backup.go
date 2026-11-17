@@ -87,7 +87,10 @@ func (b *EtcdBackup) ensureAwsCLI() error {
 	if _, err := b.exec.RunShell("command -v aws >/dev/null 2>&1"); err == nil {
 		return nil
 	}
-	return b.exec.RunShellWithOutput("apt-get install -y awscli")
+	// --no-install-recommends avoids awscli's Recommends (python3-docutils ->
+	// libpaper2), whose postinst fails on Debian 13 arm64 and leaves dpkg broken,
+	// which then fails every later apt-based provisioner on the node.
+	return b.exec.RunShellWithOutput("apt-get install -y --no-install-recommends awscli")
 }
 
 func (b *EtcdBackup) installUnits() error {
