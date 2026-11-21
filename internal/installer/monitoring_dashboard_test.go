@@ -101,6 +101,13 @@ func TestLabDashboardSections_FollowConfig(t *testing.T) {
 		m.labDashboardSections(), "runtime security sits after the audit section, before the change log")
 	cfg.Components.RuntimeSecurity = ""
 
+	cfg.Backup.Velero.Enabled = true
+	cfg.Vault.Enabled = true // VeleroEnabled also needs Vault + the storage node (already set)
+	assert.Equal(t, [][]byte{slosSection, clusterDNSSection, labDNSSection, certificatesSection, controlPlaneSection, storageSection, veleroSection, securitySection, labDNSLogsSection},
+		m.labDashboardSections(), "backup health sits right after storage")
+	cfg.Backup.Velero.Enabled = false
+	cfg.Vault.Enabled = false
+
 	cfg.Nodes = nil // no storage node, no lab DNS
 	assert.Equal(t, [][]byte{slosSection, clusterDNSSection, certificatesSection, controlPlaneSection, securitySection}, m.labDashboardSections())
 }

@@ -130,6 +130,16 @@ configuration:
   defaultVolumesToFsBackup: true
 snapshotsEnabled: false
 deployNodeAgent: true
+# Expose Velero's Prometheus metrics and let the monitoring stack scrape them
+# (Prometheus selects every ServiceMonitor; the lab dashboard's backup section
+# reads velero_backup_* from here).
+metrics:
+  enabled: true
+  scrapeInterval: 30s
+  serviceMonitor:
+    enabled: true
+    additionalLabels:
+      release: prometheus-stack
 schedules:
   daily:
     disabled: false

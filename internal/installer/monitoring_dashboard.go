@@ -28,6 +28,8 @@ var (
 	securitySection []byte
 	//go:embed dashboards/runtime-security.json
 	runtimeSecuritySection []byte
+	//go:embed dashboards/velero.json
+	veleroSection []byte
 )
 
 // The lab dashboard: one screen, one collapsible row per concern. The Resources
@@ -89,6 +91,12 @@ func (m *Monitoring) labDashboardSections() [][]byte {
 	if m.config.StorageIP() != "" {
 		sections = append(sections, storageSection)
 	}
+	// Backup health sits with storage: Velero's backups land on the storage
+	// node's object store. Metrics-only (no Loki needed), so it is gated solely
+	// on Velero being installed.
+	if m.config.VeleroEnabled() {
+		sections = append(sections, veleroSection)
+	}
 	loki := m.config.Components.Logging == "loki"
 	if loki {
 		sections = append(sections, securitySection)
@@ -139,8 +147,8 @@ func buildLabDashboard(resourceReview []byte, timezone string, sections ...[]byt
 	d["panels"] = panels
 	d["uid"] = labDashboardUID
 	d["title"] = "k8s-lab"
-	d["tags"] = []string{"k8s-lab", "kubernetes", "resources", "dns", "certificates", "control-plane", "security", "runtime-security"}
-	d["description"] = "Lab overview: workload resources, DNS SLOs, cluster and lab DNS, certificate expiry, control plane health, API server audit and kernel runtime security."
+	d["tags"] = []string{"k8s-lab", "kubernetes", "resources", "dns", "certificates", "control-plane", "security", "runtime-security", "backup"}
+	d["description"] = "Lab overview: workload resources, DNS SLOs, cluster and lab DNS, certificate expiry, control plane health, API server audit, kernel runtime security and cluster backup health."
 	// The lab is rebuilt often; a week-long default range is mostly empty.
 	d["time"] = map[string]string{"from": "now-6h", "to": "now"}
 	// The lab's timezone, not the viewer's browser (upstream: "browser").
