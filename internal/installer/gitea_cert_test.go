@@ -41,3 +41,27 @@ func TestGiteaHTTPSPromoteScript_FlipsConfigAndRestarts(t *testing.T) {
 		t.Errorf("promote script unexpectedly contains key material")
 	}
 }
+
+func TestGiteaCertClusterNodes_WorkersAndControlPlaneNotStorage(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Nodes = []config.NodeConfig{
+		{Name: "storage", IP: "192.168.56.20", Role: "storage"},
+		{Name: "controlplane", IP: "192.168.56.10", Role: "controlplane"},
+		{Name: "node01", IP: "192.168.56.11", Role: "worker"},
+		{Name: "node02", IP: "192.168.56.12", Role: "worker"},
+	}
+	g := NewGiteaCert(cfg, &fakeShell{})
+
+	got := map[string]bool{}
+	for _, n := range g.clusterNodes() {
+		got[n.Name] = true
+	}
+	for _, want := range []string{"controlplane", "node01", "node02"} {
+		if !got[want] {
+			t.Errorf("clusterNodes() missing %q", want)
+		}
+	}
+	if got["storage"] {
+		t.Errorf("clusterNodes() must exclude the storage node")
+	}
+}

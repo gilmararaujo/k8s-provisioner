@@ -67,7 +67,74 @@ func (g *GiteaCert) Install() error {
 		return err
 	}
 	fmt.Printf("Gitea now serves HTTPS (git + OCI registry) at https://%s:%d\n", host, giteaPort)
+
+	fmt.Println("Trusting the lab CA on the cluster nodes for registry pulls...")
+	if err := g.ensureNodeTrust(host); err != nil {
+		return err
+	}
+	fmt.Printf("Nodes can now pull over verified HTTPS: %s:%d/<owner>/<image>\n", host, giteaPort)
 	return nil
+}
+
+// ensureNodeTrust installs the lab-CA root on every cluster node so CRI-O (the
+// kubelet's container runtime) can pull from the Gitea registry over verified
+// HTTPS rather than needing an insecure-registry exception. The containers
+// library reads per-registry CAs from /etc/containers/certs.d/<host:port>/*.crt,
+// consulted at pull time, so no runtime restart is needed. Only the public root
+// is distributed (no private key), over the same SSH path used for the keypair.
+func (g *GiteaCert) ensureNodeTrust(host string) error {
+	ca, err := g.exec.RunShell(
+		"kubectl get secret lab-ca-secret -n cert-manager -o jsonpath='{.data.tls\\.crt}' | base64 -d")
+	if err != nil || strings.TrimSpace(ca) == "" {
+		return fmt.Errorf("read lab CA root: %w", err)
+	}
+
+	dir, err := os.MkdirTemp("", "lab-ca")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	caPath := filepath.Join(dir, "ca.crt")
+	if err := os.WriteFile(caPath, []byte(ca), 0o644); err != nil {
+		return err
+	}
+
+	// certs.d is keyed by the exact registry reference, port included.
+	certsDir := fmt.Sprintf("/etc/containers/certs.d/%s:%d", host, giteaPort)
+	env, opts, user, usesPassword := sshConnFor(g.config)
+	if usesPassword {
+		if _, err := g.exec.RunShell("apt-get install -y sshpass 2>/dev/null || true"); err != nil {
+			fmt.Printf("Warning: could not install sshpass: %v\n", err)
+		}
+	}
+
+	for _, n := range g.clusterNodes() {
+		scp := fmt.Sprintf("%sscp %s %s %s@%s:/tmp/gitea-registry-ca.crt",
+			env, opts, caPath, user, n.IP)
+		if _, err := g.exec.RunShell(scp); err != nil {
+			return fmt.Errorf("copy lab CA to %s: %w", n.Name, err)
+		}
+		remote := fmt.Sprintf(
+			"sudo install -D -m644 /tmp/gitea-registry-ca.crt '%s/ca.crt' && rm -f /tmp/gitea-registry-ca.crt",
+			certsDir)
+		ssh := fmt.Sprintf("%sssh %s %s@%s %q", env, opts, user, n.IP, remote)
+		if _, err := g.exec.RunShell(ssh); err != nil {
+			return fmt.Errorf("install lab CA on %s: %w", n.Name, err)
+		}
+		fmt.Printf("  trusted Gitea registry CA on %s\n", n.Name)
+	}
+	return nil
+}
+
+// clusterNodes are the nodes whose kubelet may pull images: the workers plus the
+// control plane (covered too, in case a pod tolerates its taint). The storage
+// node runs Gitea itself and is excluded.
+func (g *GiteaCert) clusterNodes() []config.NodeConfig {
+	nodes := g.config.Workers()
+	if cp := g.config.ControlPlaneNode(); cp != nil {
+		nodes = append(nodes, *cp)
+	}
+	return nodes
 }
 
 // readSecretValue decodes one PEM field (tls.crt / tls.key) from the istio-system
