@@ -32,15 +32,20 @@ func TestCICDRunnerImage_DefaultsAndOverride(t *testing.T) {
 }
 
 func TestActRunnerManifests_HostModeHTTPSAndPersistence(t *testing.T) {
-	m := actRunnerManifests("docker.io/gitea/runner:6.0.1", "gitea.lab.internal", 3000)
+	m := actRunnerManifests("docker.io/gitea/runner:6.0.1", "gitea.lab.internal", 3000, "1.37")
 
 	wants := []string{
-		"kind: PersistentVolumeClaim",   // registration survives restarts
-		"name: act-runner-data",         // PVC claim
-		`value: "https://gitea.lab.internal:3000"`, // HTTPS instance URL
-		`value: "lab:host"`,             // host executor (no Docker daemon)
-		`value: "/certs/ca.crt"`,        // SSL_CERT_FILE -> lab CA
-		"runAsNonRoot: true",            // unprivileged
+		"kind: ServiceAccount",                      // runner identity for RBAC
+		"kind: Role",                                // RBAC to launch Kaniko pods
+		`resources: ["pods", "pods/log"]`,           // least-privilege pod access
+		"serviceAccountName: act-runner",            // deployment uses the SA
+		"kind: PersistentVolumeClaim",               // registration survives restarts
+		"name: act-runner-data",                     // PVC claim
+		`value: "https://gitea.lab.internal:3000"`,  // HTTPS instance URL
+		`value: "lab:host"`,                         // host executor (no Docker daemon)
+		`value: "/certs/ca.crt"`,                    // SSL_CERT_FILE -> lab CA
+		"stable-1.37.txt",                           // kubectl matches cluster minor
+		"runAsNonRoot: true",                        // unprivileged
 		"image: docker.io/gitea/runner:6.0.1",
 	}
 	for _, w := range wants {

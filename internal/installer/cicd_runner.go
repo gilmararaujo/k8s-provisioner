@@ -18,6 +18,10 @@ const (
 	actRunnerLabCAConfig  = "lab-ca"
 	actRunnerLabel        = "lab:host" // runs-on: lab executes in the runner pod (no Docker daemon)
 	actRunnerReadyTimeout = "180s"
+	// toolsImage provides curl in an initContainer that fetches kubectl into a
+	// shared volume, so the host-mode runner can launch Kaniko build pods without
+	// baking a custom runner image.
+	toolsImage = "docker.io/curlimages/curl:8.11.1"
 )
 
 // CICDRunner deploys the in-cluster Gitea Actions runner (act_runner). The runner
@@ -140,11 +144,50 @@ func (c *CICDRunner) image() string {
 // talks verified HTTPS to Gitea; the registration token is injected from the
 // Secret and only used on first registration.
 func (c *CICDRunner) manifests() string {
-	return actRunnerManifests(c.image(), c.config.Host(giteaCertName), giteaPort)
+	k8s := c.config.Versions.Kubernetes
+	if k8s == "" {
+		k8s = "1.37"
+	}
+	return actRunnerManifests(c.image(), c.config.Host(giteaCertName), giteaPort, k8s)
 }
 
-func actRunnerManifests(image, giteaHost string, port int) string {
+// actRunnerManifests renders the runner's ServiceAccount + RBAC (to launch Kaniko
+// build pods), a PVC (to persist its registration), and the Deployment. An init
+// container fetches a matching kubectl into a shared volume so the host-mode
+// runner can drive Kaniko pods without a custom image.
+func actRunnerManifests(image, giteaHost string, port int, k8sMinor string) string {
 	return fmt.Sprintf(`apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: act-runner
+  namespace: %[4]s
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: act-runner
+  namespace: %[4]s
+rules:
+# Launch Kaniko build pods and read their logs/status, in this namespace only.
+- apiGroups: [""]
+  resources: ["pods", "pods/log"]
+  verbs: ["create", "get", "list", "watch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: act-runner
+  namespace: %[4]s
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: act-runner
+subjects:
+- kind: ServiceAccount
+  name: act-runner
+  namespace: %[4]s
+---
+apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: act-runner-data
@@ -174,10 +217,26 @@ spec:
       labels:
         app: act-runner
     spec:
+      serviceAccountName: act-runner
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
         fsGroup: 1000
+      initContainers:
+      # Fetch a kubectl matching the cluster minor into the shared /tools volume.
+      - name: tools
+        image: %[8]s
+        command: ["sh", "-c"]
+        args:
+        - |
+          set -e
+          case "$(uname -m)" in x86_64) a=amd64;; aarch64) a=arm64;; *) a=amd64;; esac
+          v=$(curl -sL https://dl.k8s.io/release/stable-%[9]s.txt)
+          curl -sL -o /tools/kubectl "https://dl.k8s.io/release/${v}/bin/linux/${a}/kubectl"
+          chmod +x /tools/kubectl
+        volumeMounts:
+        - name: tools
+          mountPath: /tools
       containers:
       - name: runner
         image: %[1]s
@@ -195,12 +254,20 @@ spec:
           value: "%[6]s"
         - name: SSL_CERT_FILE
           value: "/certs/ca.crt"
+        - name: PATH
+          value: "/tools:/usr/local/bin:/usr/bin:/bin"
+        # HOME on the writable PVC so act_runner's cache dir is creatable.
+        - name: HOME
+          value: "/data"
         volumeMounts:
         - name: lab-ca
           mountPath: /certs
           readOnly: true
         - name: data
           mountPath: /data
+        - name: tools
+          mountPath: /tools
+          readOnly: true
         resources:
           requests:
             cpu: 100m
@@ -215,5 +282,7 @@ spec:
       - name: data
         persistentVolumeClaim:
           claimName: act-runner-data
-`, image, giteaHost, port, cicdNamespace, actRunnerRegSecret, actRunnerLabel, actRunnerLabCAConfig)
+      - name: tools
+        emptyDir: {}
+`, image, giteaHost, port, cicdNamespace, actRunnerRegSecret, actRunnerLabel, actRunnerLabCAConfig, toolsImage, k8sMinor)
 }
