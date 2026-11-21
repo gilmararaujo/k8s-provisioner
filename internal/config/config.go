@@ -141,6 +141,7 @@ type VersionsConfig struct {
 	Velero             string `yaml:"velero"`             // Velero Helm chart version
 	VeleroPluginAWS    string `yaml:"velero_plugin_aws"`  // velero-plugin-for-aws image tag (S3/SeaweedFS object store)
 	Tetragon           string `yaml:"tetragon"`           // Tetragon Helm chart (eBPF runtime security)
+	ActRunner          string `yaml:"act_runner"`         // gitea/runner (act_runner) image tag for the in-cluster CI runner
 }
 
 type NetworkConfig struct {
@@ -193,6 +194,11 @@ type ComponentsConfig struct {
 	// trusts that cert on the nodes; "none" (or empty) leaves Gitea on plain HTTP.
 	// The Gitea binary itself is always provisioned on the storage node by Vagrant.
 	Gitea string `yaml:"gitea"`
+
+	// CICDRunner: "enabled" deploys the in-cluster Gitea Actions runner
+	// (act_runner) that builds images with Kaniko and pushes them to the Gitea
+	// registry; "none" (or empty) skips it. Requires gitea: "enabled".
+	CICDRunner string `yaml:"cicd_runner"`
 }
 
 type KarporAIConfig struct {
@@ -661,6 +667,12 @@ func (c *Config) ArgoCDEnabled() bool {
 // and trusted on the nodes. The Gitea binary is always provisioned by Vagrant.
 func (c *Config) GiteaEnabled() bool {
 	return c.Components.Gitea == "enabled"
+}
+
+// CICDRunnerEnabled reports whether the in-cluster Gitea Actions runner
+// (act_runner + Kaniko) should be deployed.
+func (c *Config) CICDRunnerEnabled() bool {
+	return c.Components.CICDRunner == "enabled"
 }
 
 func (c *Config) Workers() []NodeConfig {

@@ -117,7 +117,8 @@ func (g *GiteaCert) ensureNodeTrust(host string) error {
 		remote := fmt.Sprintf(
 			"sudo install -D -m644 /tmp/gitea-registry-ca.crt '%s/ca.crt' && rm -f /tmp/gitea-registry-ca.crt",
 			certsDir)
-		ssh := fmt.Sprintf("%sssh %s %s@%s %q", env, opts, user, n.IP, remote)
+		// -n: never read stdin, so ssh cannot swallow a caller's input stream.
+		ssh := fmt.Sprintf("%sssh -n %s %s@%s %q", env, opts, user, n.IP, remote)
 		if _, err := g.exec.RunShell(ssh); err != nil {
 			return fmt.Errorf("install lab CA on %s: %w", n.Name, err)
 		}

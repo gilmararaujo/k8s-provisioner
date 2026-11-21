@@ -452,6 +452,15 @@ func (p *Provisioner) workloadSteps() []workloadStep {
 				return installer.NewGiteaCert(c, e)
 			},
 		},
+		{
+			// CI/CD runner (Gitea Actions + Kaniko): needs Gitea wired for HTTPS
+			// (the lab CA and registry). Not fatal — a failure skips in-cluster
+			// builds rather than aborting the run.
+			enabled: (*config.Config).CICDRunnerEnabled,
+			build: func(c *config.Config, e executor.CommandExecutor) installer.Installer {
+				return installer.NewCICDRunner(c, e)
+			},
+		},
 	}, p.securitySteps()...), p.backupSteps()...)
 }
 
