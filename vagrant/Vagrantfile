@@ -9,6 +9,7 @@ ETCD_VERSION    = provisioner_config.dig('versions', 'etcd') || 'v3.7.3'
 COREDNS_VERSION = provisioner_config.dig('versions', 'coredns') || '1.15.0'
 NODE_EXPORTER_VERSION = provisioner_config.dig('versions', 'node_exporter') || 'v1.12.1'
 SEAWEEDFS_VERSION = provisioner_config.dig('versions', 'seaweedfs') || '4.53'
+GITEA_VERSION = provisioner_config.dig('versions', 'gitea') || '28.4.0'
 S3_PORT       = (provisioner_config.dig('backup', 's3_port') || 8333).to_s
 BUCKET_ETCD   = provisioner_config.dig('backup', 'buckets', 'etcd') || 'etcd-backups'
 BUCKET_VELERO = provisioner_config.dig('backup', 'buckets', 'velero') || 'velero'
@@ -346,6 +347,14 @@ VAULTUNSEALTMR
           "S3_PORT"           => S3_PORT,
           "BUCKET_ETCD"       => BUCKET_ETCD,
           "BUCKET_VELERO"     => BUCKET_VELERO
+        }
+
+        # Gitea: self-hosted git + container registry + Actions, outside the
+        # cluster so repos/registry/CI survive a `vagrant destroy`. The CI/CD source.
+        vm.vm.provision "storage-gitea", type: "shell", path: "scripts/storage-gitea.sh", env: {
+          "GITEA_VERSION" => GITEA_VERSION,
+          "STORAGE_IP"    => NFS_SERVER_IP,
+          "DOMAIN"        => LAB_DOMAIN
         }
 
       when "controlplane", "worker"

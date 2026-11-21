@@ -122,6 +122,7 @@ type VersionsConfig struct {
 	Keycloak           string `yaml:"keycloak"`
 	Postgres           string `yaml:"postgres"`
 	Kiali              string `yaml:"kiali"`
+	ArgoCD             string `yaml:"argocd"` // Argo CD install manifest tag (GitOps CD)
 	NodeExporter       string `yaml:"node_exporter"`
 	KubeStateMetrics   string `yaml:"kube_state_metrics"`
 	MetricsServer      string `yaml:"metrics_server"`
@@ -182,6 +183,16 @@ type ComponentsConfig struct {
 	// process/file/network observability and in-kernel enforcement; "none" (or
 	// empty) skips it. Complements the API server audit log.
 	RuntimeSecurity string `yaml:"runtime_security"`
+
+	// ArgoCD: "enabled" installs Argo CD (GitOps continuous delivery) and exposes
+	// its UI through the Istio gateway; "none" (or empty) skips it.
+	ArgoCD string `yaml:"argocd"`
+
+	// Gitea: "enabled" wires the storage-node Gitea into the cluster — issues its
+	// TLS certificate from the lab CA so it serves HTTPS (git + OCI registry) and
+	// trusts that cert on the nodes; "none" (or empty) leaves Gitea on plain HTTP.
+	// The Gitea binary itself is always provisioned on the storage node by Vagrant.
+	Gitea string `yaml:"gitea"`
 }
 
 type KarporAIConfig struct {
@@ -638,6 +649,18 @@ func (c *Config) Host(name string) string {
 // ExternalDNSEnabled reports whether ExternalDNS publishes the lab hostnames.
 func (c *Config) ExternalDNSEnabled() bool {
 	return c.Components.ExternalDNS == "enabled"
+}
+
+// ArgoCDEnabled reports whether Argo CD (GitOps CD) should be installed.
+func (c *Config) ArgoCDEnabled() bool {
+	return c.Components.ArgoCD == "enabled"
+}
+
+// GiteaEnabled reports whether the storage-node Gitea should be wired into the
+// cluster: issued a lab-CA TLS certificate (HTTPS for git + the OCI registry)
+// and trusted on the nodes. The Gitea binary is always provisioned by Vagrant.
+func (c *Config) GiteaEnabled() bool {
+	return c.Components.Gitea == "enabled"
 }
 
 func (c *Config) Workers() []NodeConfig {

@@ -433,6 +433,25 @@ func (p *Provisioner) workloadSteps() []workloadStep {
 			},
 			fatal: true,
 		},
+		{
+			// Argo CD (GitOps CD): needs cert-manager + Istio (both earlier and
+			// fatal) to expose its UI. Not fatal — a failure skips GitOps delivery
+			// rather than aborting the run.
+			enabled: (*config.Config).ArgoCDEnabled,
+			build: func(c *config.Config, e executor.CommandExecutor) installer.Installer {
+				return installer.NewArgoCD(c, e)
+			},
+		},
+		{
+			// Gitea TLS: issue the storage-node Gitea a lab-CA certificate and
+			// promote git + the OCI registry to HTTPS. Needs cert-manager (earlier,
+			// fatal). Not fatal — a failure leaves Gitea on HTTP rather than
+			// aborting the run.
+			enabled: (*config.Config).GiteaEnabled,
+			build: func(c *config.Config, e executor.CommandExecutor) installer.Installer {
+				return installer.NewGiteaCert(c, e)
+			},
+		},
 	}, p.securitySteps()...), p.backupSteps()...)
 }
 
