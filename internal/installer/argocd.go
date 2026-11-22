@@ -1,7 +1,9 @@
 package installer
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/techiescamp/k8s-provisioner/internal/config"
@@ -52,6 +54,9 @@ func (a *ArgoCD) Install() error {
 	if err := a.configureIngress(); err != nil {
 		fmt.Printf("Warning: failed to configure ArgoCD ingress: %v\n", err)
 	}
+	if err := a.configureRepoTLS(); err != nil {
+		fmt.Printf("Warning: failed to trust the lab CA for Git repos: %v\n", err)
+	}
 
 	fmt.Printf("ArgoCD %s installed successfully!\n", version)
 	a.printAccessInfo()
@@ -90,6 +95,45 @@ func (a *ArgoCD) enableInsecureServer() error {
 	}
 	_, err := a.exec.RunShell(fmt.Sprintf("kubectl -n %s rollout restart deploy/argocd-server", argoCDNamespace))
 	return err
+}
+
+// configureRepoTLS teaches Argo CD to trust the lab CA when it clones Git repos
+// from the in-cluster Gitea over HTTPS, by adding the CA to argocd-tls-certs-cm
+// keyed on the Gitea host, then restarting the repo-server. Only relevant when
+// Gitea is wired for HTTPS; a no-op otherwise.
+func (a *ArgoCD) configureRepoTLS() error {
+	if !a.config.GiteaEnabled() {
+		return nil
+	}
+	host := a.config.Host("gitea")
+	ca, err := a.exec.RunShell(
+		"kubectl get secret lab-ca-secret -n cert-manager -o jsonpath='{.data.tls\\.crt}' | base64 -d")
+	if err != nil || strings.TrimSpace(ca) == "" {
+		return fmt.Errorf("read lab CA: %w", err)
+	}
+	patch, err := argoCDRepoTLSPatch(host, ca)
+	if err != nil {
+		return err
+	}
+	cmd := fmt.Sprintf(
+		"kubectl -n %s patch configmap argocd-tls-certs-cm --type merge --patch-file=/dev/stdin", argoCDNamespace)
+	if _, err := a.exec.RunShellWithStdin(cmd, patch); err != nil {
+		return fmt.Errorf("patch argocd-tls-certs-cm: %w", err)
+	}
+	_, err = a.exec.RunShell(fmt.Sprintf("kubectl -n %s rollout restart deploy/argocd-repo-server", argoCDNamespace))
+	return err
+}
+
+// argoCDRepoTLSPatch builds the merge patch that adds the CA (PEM) under the
+// Gitea host key in argocd-tls-certs-cm. JSON marshalling escapes the PEM's
+// newlines safely.
+func argoCDRepoTLSPatch(host, ca string) (string, error) {
+	patch := map[string]any{"data": map[string]string{host: ca}}
+	b, err := json.Marshal(patch)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
 
 func (a *ArgoCD) waitForReady(timeout time.Duration) error {

@@ -1,6 +1,7 @@
 package installer
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,6 +17,19 @@ func TestArgoCDVersion_DefaultsAndOverrides(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Versions.ArgoCD = "v9.9.9"
 	assert.Equal(t, "v9.9.9", NewArgoCD(cfg, &fakeShell{}).version(), "config version wins")
+}
+
+func TestArgoCDRepoTLSPatch_EscapesPEMUnderHostKey(t *testing.T) {
+	ca := "-----BEGIN CERTIFICATE-----\nABC\n-----END CERTIFICATE-----\n"
+	patch, err := argoCDRepoTLSPatch("gitea.lab.internal", ca)
+	require.NoError(t, err)
+
+	// Round-trips to the host-keyed CA with newlines preserved (JSON-escaped).
+	var got struct {
+		Data map[string]string `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(patch), &got))
+	assert.Equal(t, ca, got.Data["gitea.lab.internal"])
 }
 
 func TestArgoCDIngressManifest_RoutesToServerWithGatewayTLS(t *testing.T) {
