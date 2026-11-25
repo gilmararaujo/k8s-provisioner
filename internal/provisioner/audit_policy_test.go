@@ -129,6 +129,13 @@ func TestKubeadmConfig_ExposesControlPlaneMetrics(t *testing.T) {
 	assert.Contains(t, kubeadmConfigTemplate, "- name: listen-metrics-urls\n      value: http://0.0.0.0:2381")
 }
 
+// CIS 1.1.12: the etcd data directory is owned by etcd:etcd, with the user
+// created first so the chown cannot fail on a fresh node.
+func TestEtcdOwnershipScript_SetsEtcdOwnership(t *testing.T) {
+	assert.Contains(t, etcdOwnershipScript, "chown etcd:etcd /var/lib/etcd")
+	assert.Contains(t, etcdOwnershipScript, "useradd --system --gid etcd")
+}
+
 // CIS benchmark: pprof off everywhere, and no legacy token-expiration extension
 // (every in-cluster client refreshes its projected token).
 func TestKubeadmConfig_CISHardeningFlags(t *testing.T) {

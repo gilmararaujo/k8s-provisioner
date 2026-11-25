@@ -231,6 +231,26 @@ func (p *Provisioner) writeKubeadmConfig() (string, error) {
 	return configPath, nil
 }
 
+// etcdOwnershipScript sets /var/lib/etcd to etcd:etcd for CIS 1.1.12. etcd runs
+// as root in its static pod, so root keeps full access regardless of ownership —
+// this only relabels the directory to satisfy the benchmark without risking an
+// etcd crashloop. Creates the etcd system user/group first if they are absent.
+const etcdOwnershipScript = `set -e
+getent group etcd >/dev/null || groupadd --system etcd
+getent passwd etcd >/dev/null || useradd --system --gid etcd --home-dir /var/lib/etcd --shell /sbin/nologin etcd
+chown etcd:etcd /var/lib/etcd`
+
+// hardenEtcdDataDir applies etcdOwnershipScript on the control-plane node after
+// kubeadm init has created /var/lib/etcd. Non-fatal for the caller.
+func (p *Provisioner) hardenEtcdDataDir() error {
+	if p.dryRun {
+		fmt.Println("[dry-run] would set /var/lib/etcd ownership to etcd:etcd")
+		return nil
+	}
+	_, err := p.exec.RunShell(etcdOwnershipScript)
+	return err
+}
+
 // InitCluster bootstraps the Kubernetes control plane and generates the join
 // command for worker nodes. It does NOT install any workloads — call
 // InstallWorkloads after all workers have joined.
@@ -259,6 +279,11 @@ func (p *Provisioner) InitCluster() error {
 		if _, err := p.exec.RunShell(cmd); err != nil {
 			return err
 		}
+	}
+
+	fmt.Println("\n>>> Hardening etcd data directory ownership (CIS 1.1.12)...")
+	if err := p.hardenEtcdDataDir(); err != nil {
+		fmt.Printf("Warning: could not set etcd data dir ownership: %v\n", err)
 	}
 
 	fmt.Println("\n>>> Removing control-plane taint...")
