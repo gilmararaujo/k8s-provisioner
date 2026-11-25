@@ -140,6 +140,13 @@ rules:
 // of Prometheus' reach. They listen on all addresses here. The controller
 // manager and scheduler still require an authorized token for /metrics; etcd's
 // metrics port serves metrics and health only, over plain HTTP, never data.
+//
+// CIS hardening: --profiling=false on the apiserver, controller-manager and
+// scheduler turns off the debug pprof endpoints (unused, and distinct from the
+// /metrics Prometheus scrapes). --service-account-extend-token-expiration=false
+// drops the legacy long-token compatibility net; every in-cluster client uses a
+// token-refreshing client-go (>=1.22), so no workload relies on the extension
+// (apiserver serviceaccount_stale_tokens_total stays 0).
 const kubeadmConfigTemplate = `apiVersion: kubeadm.k8s.io/v1beta4
 kind: InitConfiguration
 localAPIEndpoint:
@@ -160,6 +167,10 @@ apiServer:
     value: "-"
   - name: kubelet-certificate-authority
     value: /etc/kubernetes/pki/ca.crt
+  - name: profiling
+    value: "false"
+  - name: service-account-extend-token-expiration
+    value: "false"
   extraVolumes:
   - name: audit-policy
     hostPath: /etc/kubernetes/audit
@@ -170,10 +181,14 @@ controllerManager:
   extraArgs:
   - name: bind-address
     value: 0.0.0.0
+  - name: profiling
+    value: "false"
 scheduler:
   extraArgs:
   - name: bind-address
     value: 0.0.0.0
+  - name: profiling
+    value: "false"
 etcd:
   local:
     extraArgs:

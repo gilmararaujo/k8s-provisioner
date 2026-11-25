@@ -128,3 +128,12 @@ func TestKubeadmConfig_ExposesControlPlaneMetrics(t *testing.T) {
 	assert.Contains(t, kubeadmConfigTemplate, "scheduler:\n  extraArgs:\n  - name: bind-address\n    value: 0.0.0.0")
 	assert.Contains(t, kubeadmConfigTemplate, "- name: listen-metrics-urls\n      value: http://0.0.0.0:2381")
 }
+
+// CIS benchmark: pprof off everywhere, and no legacy token-expiration extension
+// (every in-cluster client refreshes its projected token).
+func TestKubeadmConfig_CISHardeningFlags(t *testing.T) {
+	assert.Equal(t, 3, strings.Count(kubeadmConfigTemplate, "- name: profiling\n    value: \"false\""),
+		"profiling must be disabled on apiserver, controller-manager and scheduler")
+	assert.Contains(t, kubeadmConfigTemplate,
+		"- name: service-account-extend-token-expiration\n    value: \"false\"")
+}
