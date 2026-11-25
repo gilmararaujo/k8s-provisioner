@@ -453,6 +453,15 @@ func (p *Provisioner) workloadSteps() []workloadStep {
 			},
 		},
 		{
+			// CI/CD secrets: mint a scoped Gitea token, store it in Vault and have
+			// VSO sync cicd/gitea-ci. Runs before the runner so the registry
+			// credential exists. Not fatal.
+			enabled: (*config.Config).CICDRunnerEnabled,
+			build: func(c *config.Config, e executor.CommandExecutor) installer.Installer {
+				return installer.NewCICDSecrets(c, e)
+			},
+		},
+		{
 			// CI/CD runner (Gitea Actions + Kaniko): needs Gitea wired for HTTPS
 			// (the lab CA and registry). Not fatal — a failure skips in-cluster
 			// builds rather than aborting the run.
