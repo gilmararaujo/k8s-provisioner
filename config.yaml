@@ -130,9 +130,9 @@ components:
   external_dns: "enabled"         # Options: enabled, none (publishes Gateway hosts to the lab DNS on the storage node)
   etcd_encryption: "vault-kms"    # Options: vault-kms, none (encrypts Secrets at rest; KMS key lives in Vault — requires vault.enabled)
   runtime_security: "tetragon"    # Options: tetragon, none (eBPF process/file/network observability + in-kernel enforcement)
-  argocd: "none"                  # Options: enabled, none (GitOps continuous delivery — UI at argocd.<domain> via the Istio gateway)
-  gitea: "none"                   # Options: enabled, none (wire storage Gitea into the cluster: lab-CA TLS so git+registry serve HTTPS, trusted on the nodes)
-  cicd_runner: "none"             # Options: enabled, none (in-cluster Gitea Actions runner + Kaniko builds; requires gitea: enabled)
+  argocd: "enabled"               # Options: enabled, none (GitOps continuous delivery — UI at argocd.<domain> via the Istio gateway)
+  gitea: "enabled"                # Options: enabled, none (wire storage Gitea into the cluster: lab-CA TLS so git+registry serve HTTPS, trusted on the nodes)
+  cicd_runner: "enabled"          # Options: enabled, none (in-cluster Gitea Actions runner + Kaniko builds; requires gitea: enabled)
 
 # Karpor AI configuration (optional)
 # When backend is "ollama", Ollama will be installed inside the cluster automatically
