@@ -1,6 +1,7 @@
 package installer
 
 import (
+	"encoding/base64"
 	"fmt"
 	"strings"
 
@@ -12,12 +13,15 @@ const (
 	// cicdVaultPath is the KV v2 path (under the VSO-readable k8s-provisioner/
 	// prefix) holding the scoped Gitea CI credential.
 	cicdVaultPath = "k8s-provisioner/cicd"
+	// cicdCosignPath holds the persistent cosign signing keypair (+ its password).
+	cicdCosignPath = "k8s-provisioner/cosign"
 	// cicdTokenScopes is the least privilege a build needs: push packages (the
 	// registry) and read/write the repo (clone + write-back).
 	cicdTokenScopes   = "write:package,write:repository,read:repository"
 	cicdRegistryUser  = "labadmin"
 	cicdTokenName     = "cicd-runner"
 	cicdGiteaCISecret = "gitea-ci"
+	cicdCosignSecret  = "cosign-key"
 )
 
 // CICDSecrets provisions the CI/CD registry credential the Vault way instead of
@@ -71,12 +75,116 @@ func (c *CICDSecrets) Install() error {
 		fmt.Printf("Stored a scoped Gitea CI token in Vault (secret/%s)\n", cicdVaultPath)
 	}
 
-	manifest := cicdGiteaCISecretManifest(c.config.Host(giteaCertName), giteaPort)
-	if _, err := c.exec.RunShellWithStdin("kubectl apply -f -", manifest); err != nil {
-		return fmt.Errorf("apply VSO CI secret: %w", err)
+	if err := c.ensureCosignKey(vault); err != nil {
+		return err
 	}
-	fmt.Printf("VSO syncs the CI registry credential into %s/%s\n", cicdNamespace, cicdGiteaCISecret)
+
+	manifest := cicdGiteaCISecretManifest(c.config.Host(giteaCertName), giteaPort) +
+		cicdCosignSecretManifest()
+	if _, err := c.exec.RunShellWithStdin("kubectl apply -f -", manifest); err != nil {
+		return fmt.Errorf("apply VSO CI secrets: %w", err)
+	}
+	fmt.Printf("VSO syncs %s/%s (registry) and %s/%s (cosign key)\n",
+		cicdNamespace, cicdGiteaCISecret, cicdNamespace, cicdCosignSecret)
 	return nil
+}
+
+// ensureCosignKey mints a persistent cosign signing keypair (once) and stores it
+// in Vault, so image signatures are verifiable across runs instead of using a
+// throwaway per-build key. Skipped if one is already present.
+func (c *CICDSecrets) ensureCosignKey(vault *VaultClient) error {
+	existing, err := vault.ReadSecret(cicdCosignPath)
+	if err != nil {
+		return fmt.Errorf("read cosign key from Vault: %w", err)
+	}
+	if existing["cosign_key"] != "" {
+		return nil
+	}
+	key, pub, pw, err := c.generateCosignKeypair()
+	if err != nil {
+		return err
+	}
+	if err := vault.WriteSecret(cicdCosignPath, map[string]string{
+		"cosign_key":      key,
+		"cosign_pub":      pub,
+		"cosign_password": pw,
+	}); err != nil {
+		return fmt.Errorf("store cosign key in Vault: %w", err)
+	}
+	fmt.Printf("Stored a persistent cosign keypair in Vault (secret/%s)\n", cicdCosignPath)
+	return nil
+}
+
+// generateCosignKeypair downloads cosign on the control node and generates a
+// password-encrypted keypair, returning the (PEM) private key, public key and
+// password. The key material is base64-framed through the shell so the multiline
+// PEM survives, and is never printed.
+func (c *CICDSecrets) generateCosignKeypair() (key, pub, pw string, err error) {
+	ver := c.config.Versions.Cosign
+	if ver == "" {
+		ver = cosignDefaultVersion
+	}
+	script := fmt.Sprintf(`set -e
+d=$(mktemp -d); cd "$d"
+case "$(uname -m)" in x86_64) a=amd64;; aarch64) a=arm64;; *) a=amd64;; esac
+curl -sL -o cosign "https://github.com/sigstore/cosign/releases/download/v%s/cosign-linux-${a}"
+chmod +x cosign
+pw=$(head -c 24 /dev/urandom | base64 | tr -d '\n')
+COSIGN_PASSWORD="$pw" ./cosign generate-key-pair >/dev/null
+printf '%%s\t%%s\t%%s' "$pw" "$(base64 -w0 cosign.key)" "$(base64 -w0 cosign.pub)"
+cd /; rm -rf "$d"`, ver)
+
+	out, err := c.exec.RunShell(script)
+	if err != nil {
+		return "", "", "", fmt.Errorf("generate cosign keypair: %w", err)
+	}
+	parts := strings.Split(strings.TrimSpace(out), "\t")
+	if len(parts) != 3 {
+		return "", "", "", fmt.Errorf("unexpected cosign keygen output")
+	}
+	keyB, err := base64.StdEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", "", "", fmt.Errorf("decode cosign key: %w", err)
+	}
+	pubB, err := base64.StdEncoding.DecodeString(parts[2])
+	if err != nil {
+		return "", "", "", fmt.Errorf("decode cosign pub: %w", err)
+	}
+	return string(keyB), string(pubB), parts[0], nil
+}
+
+// cicdCosignSecretManifest renders the VaultStaticSecret mirroring the Vault
+// cosign keypair into cicd/cosign-key (cosign.key, cosign.pub, password), which
+// the runner mounts to sign images. VaultAuth is created by the gitea-ci manifest.
+func cicdCosignSecretManifest() string {
+	return fmt.Sprintf(`
+---
+apiVersion: secrets.hashicorp.com/v1beta1
+kind: VaultStaticSecret
+metadata:
+  name: %[3]s
+  namespace: %[1]s
+spec:
+  vaultAuthRef: vault-auth
+  mount: secret
+  type: kv-v2
+  path: %[2]s
+  refreshAfter: 60s
+  destination:
+    name: %[3]s
+    create: true
+    overwrite: true
+    transformation:
+      excludeRaw: true
+      excludes: [".*"]
+      templates:
+        cosign.key:
+          text: '{{- get .Secrets "cosign_key" -}}'
+        cosign.pub:
+          text: '{{- get .Secrets "cosign_pub" -}}'
+        password:
+          text: '{{- get .Secrets "cosign_password" -}}'
+`, cicdNamespace, cicdCosignPath, cicdCosignSecret)
 }
 
 // generateGiteaToken mints a scoped access token on the storage node via the

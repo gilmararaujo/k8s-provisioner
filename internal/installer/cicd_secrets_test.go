@@ -43,3 +43,28 @@ func TestCICDGiteaCISecretManifest_SyncsDockerConfigFromVault(t *testing.T) {
 		t.Errorf("manifest unexpectedly references a raw token")
 	}
 }
+
+func TestCICDCosignSecretManifest_SyncsKeypairFromVault(t *testing.T) {
+	m := cicdCosignSecretManifest()
+	wants := []string{
+		"name: cosign-key",
+		"path: k8s-provisioner/cosign",
+		`get .Secrets "cosign_key"`,
+		`get .Secrets "cosign_pub"`,
+		`get .Secrets "cosign_password"`,
+	}
+	for _, w := range wants {
+		if !strings.Contains(m, w) {
+			t.Errorf("cosign manifest missing %q", w)
+		}
+	}
+}
+
+func TestActRunnerManifests_MountsCosignKey(t *testing.T) {
+	m := actRunnerManifests("img", "gitea.lab.internal", 3000, "1.37", "0.69.3", "3.1.5")
+	for _, w := range []string{"mountPath: /cosign", "secretName: cosign-key", "optional: true"} {
+		if !strings.Contains(m, w) {
+			t.Errorf("runner manifest missing %q", w)
+		}
+	}
+}

@@ -294,6 +294,11 @@ spec:
         - name: tools
           mountPath: /tools
           readOnly: true
+        # Persistent cosign signing key (VSO-synced from Vault); optional so the
+        # runner still starts before the secret exists.
+        - name: cosign-key
+          mountPath: /cosign
+          readOnly: true
         resources:
           requests:
             cpu: 100m
@@ -310,5 +315,9 @@ spec:
           claimName: act-runner-data
       - name: tools
         emptyDir: {}
+      - name: cosign-key
+        secret:
+          secretName: cosign-key
+          optional: true
 `, image, giteaHost, port, cicdNamespace, actRunnerRegSecret, actRunnerLabel, actRunnerLabCAConfig, toolsImage, k8sMinor, trivyVer, cosignVer)
 }
