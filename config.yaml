@@ -69,6 +69,8 @@ versions:
   velero_plugin_aws: "v1.14.1"   # velero-plugin-for-aws (S3/SeaweedFS object store; pairs with Velero 1.18)
   tetragon: "1.8.0"              # Tetragon Helm chart (eBPF runtime security)
   act_runner: "6.0.1"            # gitea/runner (act_runner) image — in-cluster CI runner (Gitea Actions)
+  trivy: "0.69.3"                # Trivy CLI fetched into the runner (shift-left image vulnerability scan)
+  cosign: "3.1.5"               # cosign CLI fetched into the runner (image signing + scan attestation)
   resource_dashboard: "982c301aaeb251c07c75476922c80a8090b05e35"  # workload resources dashboard + rules: upstream commit (no release tags)
 
 network:

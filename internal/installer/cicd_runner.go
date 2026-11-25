@@ -14,6 +14,8 @@ const (
 	// renamed act_runner -> gitea/runner upstream; the binary is still act_runner).
 	actRunnerImageRepo    = "docker.io/gitea/runner"
 	actRunnerDefaultTag   = "6.0.1"
+	trivyDefaultVersion   = "0.69.3"
+	cosignDefaultVersion  = "3.1.5"
 	actRunnerRegSecret    = "act-runner-reg"
 	actRunnerLabCAConfig  = "lab-ca"
 	actRunnerLabel        = "lab:host" // runs-on: lab executes in the runner pod (no Docker daemon)
@@ -148,14 +150,24 @@ func (c *CICDRunner) manifests() string {
 	if k8s == "" {
 		k8s = "1.37"
 	}
-	return actRunnerManifests(c.image(), c.config.Host(giteaCertName), giteaPort, k8s)
+	trivy := c.config.Versions.Trivy
+	if trivy == "" {
+		trivy = trivyDefaultVersion
+	}
+	cosign := c.config.Versions.Cosign
+	if cosign == "" {
+		cosign = cosignDefaultVersion
+	}
+	return actRunnerManifests(c.image(), c.config.Host(giteaCertName), giteaPort, k8s, trivy, cosign)
 }
 
 // actRunnerManifests renders the runner's ServiceAccount + RBAC (to launch Kaniko
 // build pods), a PVC (to persist its registration), and the Deployment. An init
-// container fetches a matching kubectl into a shared volume so the host-mode
-// runner can drive Kaniko pods without a custom image.
-func actRunnerManifests(image, giteaHost string, port int, k8sMinor string) string {
+// container fetches kubectl (to drive Kaniko pods), trivy and cosign (image scan
+// + signing) into a shared volume, and builds a combined CA bundle (system roots
+// + lab CA) so those tools trust both public registries (e.g. the Trivy DB on
+// ghcr.io) and the in-cluster Gitea registry — all without a custom runner image.
+func actRunnerManifests(image, giteaHost string, port int, k8sMinor, trivyVer, cosignVer string) string {
 	return fmt.Sprintf(`apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -223,20 +235,32 @@ spec:
         runAsUser: 1000
         fsGroup: 1000
       initContainers:
-      # Fetch a kubectl matching the cluster minor into the shared /tools volume.
+      # Fetch kubectl (Kaniko driver), trivy (scan) and cosign (sign) into the
+      # shared /tools volume, and build a combined CA bundle so they trust both
+      # public registries and the lab Gitea registry.
       - name: tools
         image: %[8]s
         command: ["sh", "-c"]
         args:
         - |
           set -e
-          case "$(uname -m)" in x86_64) a=amd64;; aarch64) a=arm64;; *) a=amd64;; esac
+          case "$(uname -m)" in
+            x86_64)  ka=amd64; ca=amd64; ta=64bit;;
+            aarch64) ka=arm64; ca=arm64; ta=ARM64;;
+            *)       ka=amd64; ca=amd64; ta=64bit;;
+          esac
           v=$(curl -sL https://dl.k8s.io/release/stable-%[9]s.txt)
-          curl -sL -o /tools/kubectl "https://dl.k8s.io/release/${v}/bin/linux/${a}/kubectl"
-          chmod +x /tools/kubectl
+          curl -sL -o /tools/kubectl "https://dl.k8s.io/release/${v}/bin/linux/${ka}/kubectl"
+          curl -sL -o /tools/cosign "https://github.com/sigstore/cosign/releases/download/v%[11]s/cosign-linux-${ca}"
+          curl -sL "https://github.com/aquasecurity/trivy/releases/download/v%[10]s/trivy_%[10]s_Linux-${ta}.tar.gz" | tar xz -C /tools trivy
+          chmod +x /tools/kubectl /tools/cosign /tools/trivy
+          cat /etc/ssl/certs/ca-certificates.crt /certs/ca.crt > /tools/ca-bundle.crt
         volumeMounts:
         - name: tools
           mountPath: /tools
+        - name: lab-ca
+          mountPath: /certs
+          readOnly: true
       containers:
       - name: runner
         image: %[1]s
@@ -252,8 +276,10 @@ spec:
           value: "lab-runner"
         - name: GITEA_RUNNER_LABELS
           value: "%[6]s"
+        # Combined CA bundle (system roots + lab CA) so steps trust public
+        # registries and the lab Gitea; falls back to lab-ca mount for the daemon.
         - name: SSL_CERT_FILE
-          value: "/certs/ca.crt"
+          value: "/tools/ca-bundle.crt"
         - name: PATH
           value: "/tools:/usr/local/bin:/usr/bin:/bin"
         # HOME on the writable PVC so act_runner's cache dir is creatable.
@@ -284,5 +310,5 @@ spec:
           claimName: act-runner-data
       - name: tools
         emptyDir: {}
-`, image, giteaHost, port, cicdNamespace, actRunnerRegSecret, actRunnerLabel, actRunnerLabCAConfig, toolsImage, k8sMinor)
+`, image, giteaHost, port, cicdNamespace, actRunnerRegSecret, actRunnerLabel, actRunnerLabCAConfig, toolsImage, k8sMinor, trivyVer, cosignVer)
 }

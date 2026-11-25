@@ -142,6 +142,8 @@ type VersionsConfig struct {
 	VeleroPluginAWS    string `yaml:"velero_plugin_aws"`  // velero-plugin-for-aws image tag (S3/SeaweedFS object store)
 	Tetragon           string `yaml:"tetragon"`           // Tetragon Helm chart (eBPF runtime security)
 	ActRunner          string `yaml:"act_runner"`         // gitea/runner (act_runner) image tag for the in-cluster CI runner
+	Trivy              string `yaml:"trivy"`              // Trivy CLI version fetched into the runner (image vulnerability scan)
+	Cosign             string `yaml:"cosign"`             // cosign CLI version fetched into the runner (sign/attest)
 }
 
 type NetworkConfig struct {

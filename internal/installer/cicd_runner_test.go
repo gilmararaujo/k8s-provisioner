@@ -32,7 +32,7 @@ func TestCICDRunnerImage_DefaultsAndOverride(t *testing.T) {
 }
 
 func TestActRunnerManifests_HostModeHTTPSAndPersistence(t *testing.T) {
-	m := actRunnerManifests("docker.io/gitea/runner:6.0.1", "gitea.lab.internal", 3000, "1.37")
+	m := actRunnerManifests("docker.io/gitea/runner:6.0.1", "gitea.lab.internal", 3000, "1.37", "0.69.3", "3.1.5")
 
 	wants := []string{
 		"kind: ServiceAccount",                      // runner identity for RBAC
@@ -43,8 +43,11 @@ func TestActRunnerManifests_HostModeHTTPSAndPersistence(t *testing.T) {
 		"name: act-runner-data",                     // PVC claim
 		`value: "https://gitea.lab.internal:3000"`,  // HTTPS instance URL
 		`value: "lab:host"`,                         // host executor (no Docker daemon)
-		`value: "/certs/ca.crt"`,                    // SSL_CERT_FILE -> lab CA
+		`value: "/tools/ca-bundle.crt"`,             // combined CA bundle (system + lab)
 		"stable-1.37.txt",                           // kubectl matches cluster minor
+		"releases/download/v0.69.3/trivy_0.69.3",    // pinned trivy
+		"releases/download/v3.1.5/cosign-linux",     // pinned cosign
+		"ca-bundle.crt",                             // combined bundle built in init
 		"runAsNonRoot: true",                        // unprivileged
 		"image: docker.io/gitea/runner:6.0.1",
 	}
