@@ -527,6 +527,17 @@ func (p *Provisioner) securitySteps() []workloadStep {
 				return installer.NewTetragon(c, e)
 			},
 		},
+		{
+			// trivy-operator (continuous CIS benchmark): keeps the CIS
+			// ClusterComplianceReport reconciled and exports its pass/fail counts
+			// to Prometheus for the lab dashboard. Not fatal — a failure skips the
+			// compliance panel rather than aborting the run. Runs after the
+			// monitoring stack so its ServiceMonitor CRD exists to be scraped.
+			enabled: (*config.Config).TrivyOperatorEnabled,
+			build: func(c *config.Config, e executor.CommandExecutor) installer.Installer {
+				return installer.NewTrivyOperator(c, e)
+			},
+		},
 	}
 }
 

@@ -28,6 +28,8 @@ var (
 	securitySection []byte
 	//go:embed dashboards/runtime-security.json
 	runtimeSecuritySection []byte
+	//go:embed dashboards/cis-compliance.json
+	cisComplianceSection []byte
 	//go:embed dashboards/velero.json
 	veleroSection []byte
 )
@@ -105,6 +107,11 @@ func (m *Monitoring) labDashboardSections() [][]byte {
 	// which only reach the dashboard's logs panel when Loki collects them.
 	if m.config.TetragonEnabled() && loki {
 		sections = append(sections, runtimeSecuritySection)
+	}
+	// Continuous CIS benchmark: pass/fail counts come from the trivy-operator's
+	// Prometheus metrics, so this section needs only the operator (no Loki).
+	if m.config.TrivyOperatorEnabled() {
+		sections = append(sections, cisComplianceSection)
 	}
 	if labDNS && m.config.ExternalDNSEnabled() && loki {
 		sections = append(sections, labDNSLogsSection)

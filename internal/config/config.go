@@ -144,6 +144,7 @@ type VersionsConfig struct {
 	ActRunner          string `yaml:"act_runner"`         // gitea/runner (act_runner) image tag for the in-cluster CI runner
 	Trivy              string `yaml:"trivy"`              // Trivy CLI version fetched into the runner (image vulnerability scan)
 	Cosign             string `yaml:"cosign"`             // cosign CLI version fetched into the runner (sign/attest)
+	TrivyOperator      string `yaml:"trivy_operator"`      // trivy-operator Helm chart (continuous CIS compliance scanning)
 }
 
 type NetworkConfig struct {
@@ -201,6 +202,12 @@ type ComponentsConfig struct {
 	// (act_runner) that builds images with Kaniko and pushes them to the Gitea
 	// registry; "none" (or empty) skips it. Requires gitea: "enabled".
 	CICDRunner string `yaml:"cicd_runner"`
+
+	// CISScanner: "trivy-operator" installs the trivy-operator, which runs the
+	// CIS Kubernetes Benchmark continuously (ClusterComplianceReport) and exports
+	// the pass/fail counts to Prometheus for the lab dashboard; "none" (or empty)
+	// skips it. Independent of the kube-bench one-shot audit.
+	CISScanner string `yaml:"cis_scanner"`
 }
 
 type KarporAIConfig struct {
@@ -550,6 +557,12 @@ func (c *Config) EtcdEncryptionEnabled() bool {
 // TetragonEnabled reports whether Tetragon runtime security should be installed.
 func (c *Config) TetragonEnabled() bool {
 	return c.Components.RuntimeSecurity == "tetragon"
+}
+
+// TrivyOperatorEnabled reports whether the trivy-operator (continuous CIS
+// compliance scanning) should be installed.
+func (c *Config) TrivyOperatorEnabled() bool {
+	return c.Components.CISScanner == "trivy-operator"
 }
 
 // EtcdBackupEnabled reports whether the control-plane etcd snapshot timer should
