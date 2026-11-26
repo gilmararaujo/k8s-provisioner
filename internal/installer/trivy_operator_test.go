@@ -2,6 +2,7 @@ package installer
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -27,12 +28,52 @@ func TestTrivyOperator_HelmInstall_PinsChartAndNamespace(t *testing.T) {
 	cfg.Components.CISScanner = "trivy-operator"
 	cfg.Versions.TrivyOperator = "0.38.1"
 
-	require.NoError(t, NewTrivyOperator(cfg, sh).helmInstall())
+	require.NoError(t, NewTrivyOperator(cfg, sh).helmInstall(true))
 
 	joined := strings.Join(sh.calls, "\n")
 	assert.Contains(t, joined, "helm upgrade --install trivy-operator aqua/trivy-operator")
 	assert.Contains(t, joined, "-n "+trivyOperatorNamespace)
 	assert.Contains(t, joined, "--version 0.38.1")
+}
+
+// The lab CA is published to the scan-job namespace from the shared cert-manager
+// root, so trivy can trust the lab registry's TLS.
+func TestTrivyOperator_EnsureLabCAConfigMap_PublishesRootToScanNamespace(t *testing.T) {
+	sh := &fakeShell{outputs: map[string]string{"lab-ca-secret": "LAB-CA-PEM"}}
+	require.NoError(t, NewTrivyOperator(&config.Config{}, sh).ensureLabCAConfigMap())
+
+	joined := strings.Join(sh.calls, "\n")
+	assert.Contains(t, joined, "kubectl get secret lab-ca-secret -n cert-manager")
+	assert.Contains(t, joined, "create configmap "+trivyOperatorLabCAConfigMap+" -n "+trivyOperatorNamespace)
+	assert.Equal(t, []string{"LAB-CA-PEM"}, sh.stdins, "the CA PEM is piped in, not placed on a command line")
+}
+
+// The scan-job CA mount is written to the values only when the CA is available,
+// because a subPath mount of a missing ConfigMap wedges the scan pods.
+func TestTrivyOperator_HelmInstall_MountsLabCAOnlyWhenAvailable(t *testing.T) {
+	read := func(t *testing.T, caMounted bool) string {
+		t.Helper()
+		cfg := &config.Config{}
+		cfg.Versions.TrivyOperator = "0.38.1"
+		require.NoError(t, NewTrivyOperator(cfg, &fakeShell{}).helmInstall(caMounted))
+		b, err := os.ReadFile("/tmp/trivy-operator-values.yaml")
+		require.NoError(t, err)
+		return string(b)
+	}
+	with := read(t, true)
+	assert.Contains(t, with, "scanJobCustomVolumesMount")
+	assert.Contains(t, with, "mountPath: /etc/ssl/certs/lab-ca.crt")
+	assert.Contains(t, with, "subPath: ca.crt")
+
+	without := read(t, false)
+	assert.NotContains(t, without, "scanJobCustomVolumes", "no CA mount without the ConfigMap")
+
+	// The concurrency cap is always applied (it is why the lab VM survives the
+	// scan load), and there is exactly one trivyOperator: block either way.
+	for _, v := range []string{with, without} {
+		assert.Contains(t, v, "scanJobsConcurrentLimit: 2")
+		assert.Equal(t, 1, strings.Count(v, "trivyOperator:"), "a single trivyOperator block, or the keys collide")
+	}
 }
 
 // The values must turn on exactly what the CIS panel needs: the compliance

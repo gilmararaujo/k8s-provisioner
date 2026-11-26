@@ -9,7 +9,10 @@ import (
 	"github.com/techiescamp/k8s-provisioner/internal/executor"
 )
 
-const trivyOperatorNamespace = "trivy-system"
+const (
+	trivyOperatorNamespace      = "trivy-system"
+	trivyOperatorLabCAConfigMap = "lab-ca"
+)
 
 // TrivyOperator installs the trivy-operator via its official Helm chart. The
 // operator runs the CIS Kubernetes Benchmark continuously: it keeps a
@@ -43,7 +46,16 @@ func (t *TrivyOperator) Install() error {
 	if err := t.ensureHelm(); err != nil {
 		return fmt.Errorf("install Helm: %w", err)
 	}
-	if err := t.helmInstall(); err != nil {
+	// Mount the lab CA into the image-scan jobs so trivy trusts the lab
+	// registry's TLS and can scan images pulled from gitea.lab.internal. Not
+	// fatal: without it, CIS compliance and public-image scanning still work;
+	// only private-registry image scanning is skipped.
+	caMounted := true
+	if err := t.ensureLabCAConfigMap(); err != nil {
+		fmt.Printf("Warning: lab CA not available for scan jobs (%v); private-registry image scanning will be skipped\n", err)
+		caMounted = false
+	}
+	if err := t.helmInstall(caMounted); err != nil {
 		return fmt.Errorf("helm install trivy-operator: %w", err)
 	}
 	if err := t.waitForReady(defaultReadyTimeout); err != nil {
@@ -62,14 +74,41 @@ func (t *TrivyOperator) ensureHelm() error {
 	return err
 }
 
-func (t *TrivyOperator) helmInstall() error {
+// ensureLabCAConfigMap publishes the lab CA root (the same cert-manager root the
+// rest of the lab trusts) as a ConfigMap in trivy-system, so the scan jobs can
+// mount it. Idempotent via create --dry-run | apply.
+func (t *TrivyOperator) ensureLabCAConfigMap() error {
+	ca, err := t.exec.RunShell(
+		"kubectl get secret lab-ca-secret -n cert-manager -o jsonpath='{.data.tls\\.crt}' | base64 -d")
+	if err != nil || strings.TrimSpace(ca) == "" {
+		return fmt.Errorf("read lab CA root: %w", err)
+	}
+	// The scan-job namespace must exist before the ConfigMap is applied into it.
+	if _, err := t.exec.RunShell("kubectl create namespace " + trivyOperatorNamespace +
+		" --dry-run=client -o yaml | kubectl apply -f -"); err != nil {
+		return fmt.Errorf("ensure namespace %s: %w", trivyOperatorNamespace, err)
+	}
+	cmd := fmt.Sprintf(
+		"kubectl create configmap %s -n %s --from-file=ca.crt=/dev/stdin --dry-run=client -o yaml | kubectl apply -f -",
+		trivyOperatorLabCAConfigMap, trivyOperatorNamespace)
+	if _, err := t.exec.RunShellWithStdin(cmd, ca); err != nil {
+		return fmt.Errorf("create %s configmap: %w", trivyOperatorLabCAConfigMap, err)
+	}
+	return nil
+}
+
+func (t *TrivyOperator) helmInstall(caMounted bool) error {
 	if _, err := t.exec.RunShell("helm repo add aqua https://aquasecurity.github.io/helm-charts/ 2>/dev/null || true"); err != nil {
 		fmt.Printf("Warning: could not add aqua Helm repo: %v\n", err)
 	}
 	if _, err := t.exec.RunShell("helm repo update aqua"); err != nil {
 		fmt.Printf("Warning: helm repo update failed: %v\n", err)
 	}
-	if err := executor.WriteFile("/tmp/trivy-operator-values.yaml", trivyOperatorValues); err != nil {
+	values := trivyOperatorValues + trivyOperatorScanTuning
+	if caMounted {
+		values += scanJobLabCAMount
+	}
+	if err := executor.WriteFile("/tmp/trivy-operator-values.yaml", values); err != nil {
 		return err
 	}
 	cmd := fmt.Sprintf(
@@ -121,4 +160,34 @@ compliance:
   cron: "0 */6 * * *"
   specs:
     - k8s-cis-1.23
+`
+
+// trivyOperatorScanTuning caps how many image-scan jobs run at once. The
+// operator scans every workload image cluster-wide; at the chart default (10)
+// the parallel pulls+scans exhausted a lab node's memory and aborted the VM, so
+// the lab runs a small number at a time. This is the base of the single
+// trivyOperator: block (the CA mount, when present, is appended to it).
+const trivyOperatorScanTuning = `trivyOperator:
+  scanJobsConcurrentLimit: 2
+`
+
+// scanJobLabCAMount mounts the lab CA root into every image-scan job so trivy
+// trusts the lab registry's TLS when pulling images from gitea.lab.internal.
+// These are extra keys of the trivyOperator: block above (no header of their
+// own — two trivyOperator: keys in one values file would collide). The CA is
+// dropped as a single extra file in /etc/ssl/certs via subPath (not a directory
+// mount, which would shadow the system roots and break TLS to public
+// registries); trivy, a Go binary, appends every cert file in that directory to
+// the system pool. Appended only when the lab-ca ConfigMap exists — a subPath
+// mount of a missing ConfigMap wedges the scan pods in ContainerCreating.
+// Registry auth is unchanged: the operator reads each workload's imagePullSecrets.
+const scanJobLabCAMount = `  scanJobCustomVolumes:
+    - name: lab-ca
+      configMap:
+        name: lab-ca
+  scanJobCustomVolumesMount:
+    - name: lab-ca
+      mountPath: /etc/ssl/certs/lab-ca.crt
+      subPath: ca.crt
+      readOnly: true
 `
