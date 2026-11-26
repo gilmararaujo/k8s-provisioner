@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/techiescamp/k8s-provisioner/internal/config"
 )
@@ -64,15 +65,30 @@ func TestTrivyOperator_HelmInstall_MountsLabCAOnlyWhenAvailable(t *testing.T) {
 	assert.Contains(t, with, "scanJobCustomVolumesMount")
 	assert.Contains(t, with, "mountPath: /etc/ssl/certs/lab-ca.crt")
 	assert.Contains(t, with, "subPath: ca.crt")
+	assert.Equal(t, 1, strings.Count(with, "trivyOperator:"), "the CA mount adds a single trivyOperator block")
 
 	without := read(t, false)
 	assert.NotContains(t, without, "scanJobCustomVolumes", "no CA mount without the ConfigMap")
+	assert.Equal(t, 0, strings.Count(without, "trivyOperator:"), "no trivyOperator block when there is no CA mount")
 
 	// The concurrency cap is always applied (it is why the lab VM survives the
-	// scan load), and there is exactly one trivyOperator: block either way.
+	// scan load) and MUST sit under operator:, whose scanJobsConcurrentLimit feeds
+	// the operator's OPERATOR_CONCURRENT_SCAN_JOBS_LIMIT. The same key under
+	// trivyOperator: is silently ignored by the chart (that regression shipped the
+	// cluster running at the default 10 and defeated the VM-crash guard).
 	for _, v := range []string{with, without} {
 		assert.Contains(t, v, "scanJobsConcurrentLimit: 2")
-		assert.Equal(t, 1, strings.Count(v, "trivyOperator:"), "a single trivyOperator block, or the keys collide")
+		var parsed struct {
+			Operator struct {
+				ScanJobsConcurrentLimit int `yaml:"scanJobsConcurrentLimit"`
+			} `yaml:"operator"`
+			TrivyOperator struct {
+				ScanJobsConcurrentLimit int `yaml:"scanJobsConcurrentLimit"`
+			} `yaml:"trivyOperator"`
+		}
+		require.NoError(t, yaml.Unmarshal([]byte(v), &parsed))
+		assert.Equal(t, 2, parsed.Operator.ScanJobsConcurrentLimit, "the cap must be the operator's effective limit")
+		assert.Zero(t, parsed.TrivyOperator.ScanJobsConcurrentLimit, "the cap under trivyOperator is ignored by the chart")
 	}
 }
 

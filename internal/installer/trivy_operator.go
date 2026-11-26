@@ -104,7 +104,7 @@ func (t *TrivyOperator) helmInstall(caMounted bool) error {
 	if _, err := t.exec.RunShell("helm repo update aqua"); err != nil {
 		fmt.Printf("Warning: helm repo update failed: %v\n", err)
 	}
-	values := trivyOperatorValues + trivyOperatorScanTuning
+	values := trivyOperatorValues
 	if caMounted {
 		values += scanJobLabCAMount
 	}
@@ -150,9 +150,16 @@ func (t *TrivyOperator) waitForReady(timeout time.Duration) error {
 //     reads — so "summary" is what feeds the dashboard. Refreshed every 6 hours.
 //   - compliance.specs: only the CIS benchmark (drop NSA/PSS) to keep the metric
 //     set and the dashboard focused.
+//   - operator.scanJobsConcurrentLimit caps how many image-scan jobs run at
+//     once. The operator scans every workload image cluster-wide; at the chart
+//     default (10) the parallel pulls+scans exhausted a lab node's memory and
+//     aborted the VM, so the lab runs a small number at a time. This key lives
+//     under operator: (it feeds the operator's OPERATOR_CONCURRENT_SCAN_JOBS_LIMIT
+//     env) — NOT under trivyOperator:, where the chart silently ignores it.
 const trivyOperatorValues = `operator:
   clusterComplianceEnabled: true
   metricsClusterComplianceInfo: true
+  scanJobsConcurrentLimit: 2
 serviceMonitor:
   enabled: true
 compliance:
@@ -162,26 +169,18 @@ compliance:
     - k8s-cis-1.23
 `
 
-// trivyOperatorScanTuning caps how many image-scan jobs run at once. The
-// operator scans every workload image cluster-wide; at the chart default (10)
-// the parallel pulls+scans exhausted a lab node's memory and aborted the VM, so
-// the lab runs a small number at a time. This is the base of the single
-// trivyOperator: block (the CA mount, when present, is appended to it).
-const trivyOperatorScanTuning = `trivyOperator:
-  scanJobsConcurrentLimit: 2
-`
-
 // scanJobLabCAMount mounts the lab CA root into every image-scan job so trivy
 // trusts the lab registry's TLS when pulling images from gitea.lab.internal.
-// These are extra keys of the trivyOperator: block above (no header of their
-// own — two trivyOperator: keys in one values file would collide). The CA is
-// dropped as a single extra file in /etc/ssl/certs via subPath (not a directory
-// mount, which would shadow the system roots and break TLS to public
-// registries); trivy, a Go binary, appends every cert file in that directory to
-// the system pool. Appended only when the lab-ca ConfigMap exists — a subPath
-// mount of a missing ConfigMap wedges the scan pods in ContainerCreating.
-// Registry auth is unchanged: the operator reads each workload's imagePullSecrets.
-const scanJobLabCAMount = `  scanJobCustomVolumes:
+// These are keys of the trivyOperator: block (distinct from operator: above; the
+// scan-job pod-spec config lives under trivyOperator:). The CA is dropped as a
+// single extra file in /etc/ssl/certs via subPath (not a directory mount, which
+// would shadow the system roots and break TLS to public registries); trivy, a Go
+// binary, appends every cert file in that directory to the system pool. Appended
+// only when the lab-ca ConfigMap exists — a subPath mount of a missing ConfigMap
+// wedges the scan pods in ContainerCreating. Registry auth is unchanged: the
+// operator reads each workload's imagePullSecrets.
+const scanJobLabCAMount = `trivyOperator:
+  scanJobCustomVolumes:
     - name: lab-ca
       configMap:
         name: lab-ca
