@@ -43,11 +43,14 @@ func TestTrivyOperator_Values_EnableCISComplianceMetrics(t *testing.T) {
 		"clusterComplianceEnabled: true",
 		"metricsClusterComplianceInfo: true",
 		"serviceMonitor:\n  enabled: true",
-		"reportType: all",
 		"- k8s-cis-1.23",
 	} {
 		assert.Contains(t, trivyOperatorValues, want)
 	}
+	// The per-control info metric (the table's source) is only emitted for
+	// "summary" reports; the operator's collector skips "all" reports.
+	assert.Contains(t, trivyOperatorValues, "reportType: summary")
+	assert.NotContains(t, trivyOperatorValues, "reportType: all")
 	assert.NotContains(t, trivyOperatorValues, "k8s-nsa", "only the CIS spec is enabled, to keep the panel focused")
 }
 

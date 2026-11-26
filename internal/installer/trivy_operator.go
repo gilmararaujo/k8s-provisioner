@@ -104,8 +104,11 @@ func (t *TrivyOperator) waitForReady(timeout time.Duration) error {
 //     not just the pass/fail totals (trivy_cluster_compliance).
 //   - serviceMonitor.enabled: let Prometheus scrape the operator's :8080 metrics
 //     (the cluster Prometheus selects ServiceMonitors in every namespace).
-//   - compliance.reportType all + cron: generate the detailed report so the
-//     per-control metric has data, refreshed every 6 hours.
+//   - compliance.reportType summary (NOT all): the per-control info metric is
+//     emitted from the report's SummaryReport, and the operator's collector
+//     skips reports whose format is "all" (it continues past them). "all" only
+//     populates the detailReport on the CR, at the cost of the metric the table
+//     reads — so "summary" is what feeds the dashboard. Refreshed every 6 hours.
 //   - compliance.specs: only the CIS benchmark (drop NSA/PSS) to keep the metric
 //     set and the dashboard focused.
 const trivyOperatorValues = `operator:
@@ -114,7 +117,7 @@ const trivyOperatorValues = `operator:
 serviceMonitor:
   enabled: true
 compliance:
-  reportType: all
+  reportType: summary
   cron: "0 */6 * * *"
   specs:
     - k8s-cis-1.23
