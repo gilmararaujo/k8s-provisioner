@@ -30,6 +30,8 @@ var (
 	runtimeSecuritySection []byte
 	//go:embed dashboards/cis-compliance.json
 	cisComplianceSection []byte
+	//go:embed dashboards/image-vulnerabilities.json
+	imageVulnSection []byte
 	//go:embed dashboards/velero.json
 	veleroSection []byte
 )
@@ -108,10 +110,11 @@ func (m *Monitoring) labDashboardSections() [][]byte {
 	if m.config.TetragonEnabled() && loki {
 		sections = append(sections, runtimeSecuritySection)
 	}
-	// Continuous CIS benchmark: pass/fail counts come from the trivy-operator's
-	// Prometheus metrics, so this section needs only the operator (no Loki).
+	// Continuous CIS benchmark + image vulnerabilities: both come from the
+	// trivy-operator's Prometheus metrics, so they need only the operator (no
+	// Loki). CIS (cluster posture) first, then per-image CVEs.
 	if m.config.TrivyOperatorEnabled() {
-		sections = append(sections, cisComplianceSection)
+		sections = append(sections, cisComplianceSection, imageVulnSection)
 	}
 	if labDNS && m.config.ExternalDNSEnabled() && loki {
 		sections = append(sections, labDNSLogsSection)

@@ -102,8 +102,8 @@ func TestLabDashboardSections_FollowConfig(t *testing.T) {
 	cfg.Components.RuntimeSecurity = ""
 
 	cfg.Components.CISScanner = "trivy-operator"
-	assert.Equal(t, [][]byte{slosSection, clusterDNSSection, labDNSSection, certificatesSection, controlPlaneSection, storageSection, securitySection, cisComplianceSection, labDNSLogsSection},
-		m.labDashboardSections(), "the CIS compliance section sits after the audit section and needs no Loki")
+	assert.Equal(t, [][]byte{slosSection, clusterDNSSection, labDNSSection, certificatesSection, controlPlaneSection, storageSection, securitySection, cisComplianceSection, imageVulnSection, labDNSLogsSection},
+		m.labDashboardSections(), "CIS then image vulnerabilities sit after the audit section and need no Loki")
 	cfg.Components.CISScanner = ""
 
 	cfg.Backup.Velero.Enabled = true

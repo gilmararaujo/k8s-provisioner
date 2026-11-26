@@ -121,3 +121,28 @@ func TestCISComplianceSection_IsValidAndUsesComplianceMetrics(t *testing.T) {
 		}
 	}
 }
+
+// The image-vulnerabilities section must be valid Grafana JSON, chart the image
+// CVE metric off Prometheus, and keep product names off screen.
+func TestImageVulnSection_IsValidAndUsesVulnMetric(t *testing.T) {
+	var d struct {
+		Panels []struct {
+			Type  string `json:"type"`
+			Title string `json:"title"`
+		} `json:"panels"`
+	}
+	require.NoError(t, json.Unmarshal(imageVulnSection, &d))
+	require.NotEmpty(t, d.Panels)
+	assert.Equal(t, "row", d.Panels[0].Type, "a section starts with its row panel")
+
+	s := string(imageVulnSection)
+	assert.Contains(t, s, "trivy_image_vulnerabilities", "panels chart the per-image CVE metric")
+	assert.Contains(t, s, `severity=\"Critical\"`, "severities are title-case as the operator emits them")
+	assert.Contains(t, s, `"uid": "${datasource}"`, "metric panels use the Prometheus datasource variable")
+
+	for _, p := range d.Panels {
+		for _, banned := range []string{"Trivy", "Aqua", "trivy", "aqua"} {
+			assert.NotContains(t, p.Title, banned, "panel title must stay generic")
+		}
+	}
+}
