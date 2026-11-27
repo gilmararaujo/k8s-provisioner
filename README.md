@@ -23,13 +23,16 @@ Kubernetes cluster provisioner written in Go for lab environments. Supports macO
 | Lab DNS | CoreDNS 1.15.0 + etcd 3.7.3 (storage node) + ExternalDNS 0.23.0 |
 | Secrets Sync | Vault Secrets Operator (VSO) 1.6 |
 | Encryption at rest | Kubernetes Secrets in etcd via Vault KMS (Transit; vault-kubernetes-kms 1.4.0) |
+| Runtime Security | Tetragon 1.8.0 (eBPF process/file/network observability + gated in-kernel enforcement) |
+| Security Scanning | trivy-operator 0.38.1 — continuous CIS benchmark (`ClusterComplianceReport`) + per-image CVE `VulnerabilityReport`s, both exported to Prometheus/dashboard |
+| CI/CD & GitOps | Gitea 28.4.0 (HTTPS git + OCI registry + Actions, storage node) · act_runner 6.0.1 + Kaniko v1.24.0 · Trivy 0.69.3 + Cosign 3.1.5 (scan + sign) · Argo CD v3.6.2 (GitOps CD) |
 | Autoscaling | HPA (native) + VPA 1.8.1 + KEDA 2.21 |
 | Metrics | Metrics Server + Prometheus Operator 0.94.1 |
 | Monitoring | Prometheus 3.15.1 + Alertmanager 0.34.1 + Grafana 13.2.4 + node-exporter 1.12.1 + blackbox_exporter 0.29.1 |
-| Lab dashboard | `k8s-lab` in Grafana: workload resources, SLOs, DNS, certificates, control plane, storage, security |
+| Lab dashboard | `k8s-lab` in Grafana: workload resources, SLOs, DNS, certificates, control plane, storage, security, runtime security, CIS compliance, image vulnerabilities |
 | Logging | Loki 3.7.9 + Grafana Alloy 1.21.1 |
 | Tracing | Grafana Tempo 3.1.1 + OpenTelemetry Collector 0.163.2 |
-| Identity Provider | Keycloak 26.8.1 + PostgreSQL 18 |
+| Identity Provider / SSO | Keycloak 26.8.1 + PostgreSQL 18 — single sign-on for kubectl, Grafana, Argo CD and Gitea |
 | Kubernetes Explorer | Karpor 0.6.4 (chart 0.7.8, disabled by default) |
 | AI Backend | Ollama (local/cloud, disabled by default) |
 
@@ -122,13 +125,25 @@ Vault path (storage :8200, KV v2)        Vault Secrets Operator        K8s Secre
 secret/k8s-provisioner/…
   keycloak/admin            ──────────►  VaultStaticSecret  ───────►  keycloak/keycloak-admin
   keycloak/postgres         ──────────►  VaultStaticSecret  ───────►  keycloak/postgres-credentials
+  keycloak/users/k8sadmin   ─┐ (SSO logins; no K8s Secret — used at the Keycloak login page)
+  keycloak/users/developer  ─┘
   grafana/admin             ──────────►  VaultStaticSecret  ───────►  monitoring/grafana-admin
   keycloak/clients/grafana  ──────────►  VaultStaticSecret  ───────►  monitoring/grafana-oidc
+  keycloak/clients/argocd   ─────────── (OIDC client secret → argocd-secret, see SSO below)
+  keycloak/clients/gitea    ─────────── (OIDC client secret → Gitea auth source on the storage node)
+  cicd                      ──────────►  VaultStaticSecret  ───────►  cicd/gitea-ci   (scoped CI token)
+  cosign                    ──────────►  VaultStaticSecret  ───────►  cicd/cosign-key (image-signing keypair)
+  gitea                     ─────────── (Gitea admin login — break-glass; mirrored from the storage node)
+  argocd/admin              ─────────── (Argo CD admin login — break-glass)
+  backup-s3                 ──────────►  VaultStaticSecret  ───────►  (Velero / etcd-backup S3 credentials)
 ```
 
 Each login lives at its own path with plain keys (`username`/`password`, or
-`client_id`/`client_secret`), and each K8s Secret mirrors only its own path —
-see [What Vault manages](#what-vault-manages).
+`client_id`/`client_secret`), and each K8s Secret mirrors only its own path.
+**Every login the lab generates is in Vault** — app admins, OIDC client secrets,
+the CI token, the cosign key and the S3 credentials; the only exception is Vault's
+own root token and unseal keys (the bootstrap trust anchor, in
+`/etc/vault.d/vault-init.json`, which cannot live inside Vault itself).
 
 **Authentication** — `kubectl` logs in against Keycloak; the apiserver validates
 the token natively (no impersonation proxy), and group claims map to RBAC:
@@ -144,9 +159,11 @@ kube-apiserver ──(3) validates via --authentication-config──────
 RBAC:  group oidc:k8s-admins → cluster-admin    ·    oidc:k8s-developers → view
 ```
 
-Grafana reuses the same Keycloak realm for SSO (OAuth2). See
-[Keycloak (Identity Provider / SSO)](#keycloak-identity-provider--sso) for the
-full login walkthrough.
+Grafana, **Argo CD and Gitea** reuse the same Keycloak realm for SSO (OIDC), so a
+single Keycloak login (`k8sadmin` / `developer`) opens every UI, with the
+`k8s-admins` group granting admin. Each app keeps its own local admin as a
+break-glass account. See [CI/CD, GitOps & SSO](#cicd-gitops--sso) for the login
+walkthrough.
 
 ### Security posture (lab) & accepted risks
 
@@ -179,6 +196,23 @@ Credentials are never hardcoded — they are randomly generated and stored in Va
 to Kubernetes Secrets via VSO. The Postgres `Service` is `ClusterIP` (not exposed outside
 the cluster).
 
+**Security tooling in place.** Beyond the trade-offs above, the lab ships a standing
+security posture: Istio mTLS, Calico NetworkPolicy, Keycloak OIDC (SSO), API audit → Loki,
+etcd encryption at rest (Vault KMS), cosign image signing with a Vault-held key, and a
+Trivy gate in CI. On top of that:
+
+- **Runtime security** — Tetragon (eBPF) observes process/file/network events and can
+  enforce (gated by pod selector) in-kernel.
+- **Continuous CIS benchmark** — trivy-operator keeps a `ClusterComplianceReport`
+  (CIS 1.23) reconciled on a cron and exports pass/fail + per-control metrics to the
+  `k8s-lab` dashboard.
+- **Image vulnerability scanning** — trivy-operator scans every workload image (including
+  lab-registry images, over the lab CA) and charts Critical/High/Medium CVEs per image.
+
+For the full analysis see **[`docs/threat-model.md`](docs/threat-model.md)** (STRIDE +
+MITRE ATT&CK for Kubernetes) and **[`docs/compliance-mapping.md`](docs/compliance-mapping.md)**
+(NIST 800-53 / PCI-DSS / SOC 2 crosswalk and the shared-responsibility boundary).
+
 ## Project Structure
 
 ```
@@ -204,8 +238,11 @@ k8s-provisioner/
 │   │   ├── calico.go  istio.go  metallb.go  metrics.go  nfs_provisioner.go
 │   │   ├── cert_manager.go    # Self-signed lab CA + one TLS certificate per Gateway
 │   │   ├── external_dns.go    # Publishes Gateway hosts to the storage-node DNS (etcd)
-│   │   ├── keycloak*.go       # OIDC IdP: deploy, realm, gateway, oidc (apiserver), grafana SSO
+│   │   ├── keycloak*.go       # OIDC IdP: deploy, realm, gateway, oidc (apiserver), SSO (Grafana/Argo CD/Gitea)
 │   │   ├── vault.go  vault_client.go  vault_secrets_operator.go  secrets.go
+│   │   ├── tetragon.go        # Runtime security (eBPF) with gated in-kernel enforcement
+│   │   ├── trivy_operator.go  # Continuous CIS benchmark + image CVE scanning → Prometheus/dashboard
+│   │   ├── gitea_cert.go  cicd_secrets.go  cicd_runner.go  argocd.go   # CI/CD & GitOps (Gitea HTTPS, runner+Kaniko, cosign, Argo CD + SSO)
 │   │   ├── monitoring*.go     # Prometheus, Grafana, Alertmanager, exporters, storage, Istio scrape,
 │   │   │                      #   kubelet/cAdvisor, DNS + TLS probes, the k8s-lab dashboard
 │   │   ├── dashboards/        # k8s-lab dashboard sections (JSON, embedded in the binary)
@@ -418,6 +455,58 @@ KUBECONFIG=~/.kube/config-oidc kubectl get nodes
 > Requires step 5 (host setup) first, since kubelogin
 > talks to `https://keycloak.lab.internal`.
 
+## CI/CD, GitOps & SSO
+
+The lab runs a complete, self-hosted CI/CD loop — a `git push` becomes a running
+pod built, scanned, signed and deployed by the lab itself, all over HTTPS with the
+lab CA. Enabled by `components.argocd`, `components.gitea` and `components.cicd_runner`.
+
+```
+IDE → git push ─▶ Gitea Actions ─▶ act_runner (in-cluster) ─▶ Kaniko pod (build + push)
+   Gitea OCI registry (HTTPS, lab CA) ◀───────────────────────────────┘
+   Trivy scan (CRITICAL = fail) ─▶ Cosign sign + verify (Vault key) ─▶ write-back: commit image.tag=<sha>
+   Argo CD (watches the chart repo) ─▶ sync ─▶ kubelet pulls (node trust + pull secret) ─▶ Pod running ✅
+```
+
+| Component | Where | URL |
+|-----------|-------|-----|
+| Gitea (git + OCI registry + Actions) | storage node (systemd), outside the cluster | `https://gitea.lab.internal:3000` |
+| act_runner + Kaniko builds | `cicd` namespace | — |
+| Argo CD (GitOps CD) | cluster, behind the Istio gateway | `https://argocd.lab.internal` |
+
+Image vulnerabilities and CIS compliance for everything that runs are scanned
+continuously by **trivy-operator** and charted on the `k8s-lab` Grafana dashboard
+(no action needed — see [Security posture](#security-posture-lab--accepted-risks)).
+
+### Single sign-on (SSO)
+
+Argo CD and Gitea authenticate against the same Keycloak realm as kubectl and
+Grafana. Log in with a **Keycloak user** — not the OIDC client secret, which is a
+machine credential:
+
+1. Open the UI and choose **"LOG IN VIA KEYCLOAK"** (Argo CD) / the **Keycloak**
+   button (Gitea) — do not use the local login form.
+2. Sign in as `k8sadmin` (group `k8s-admins` → admin) or `developer`.
+3. The user password is in Vault:
+
+```bash
+./build/k8s-provisioner-darwin-arm64 vault get k8s-provisioner/keycloak/users/k8sadmin password
+```
+
+Each app also keeps a **local admin as a break-glass account** (if Keycloak is
+down), with its password mirrored in Vault:
+
+```bash
+# Argo CD local admin (user: admin)
+./build/k8s-provisioner-darwin-arm64 vault get k8s-provisioner/argocd/admin password
+# Gitea local admin (user: labadmin)
+./build/k8s-provisioner-darwin-arm64 vault get k8s-provisioner/gitea admin_password
+```
+
+The OIDC client secrets live at `k8s-provisioner/keycloak/clients/{argocd,gitea}`
+and are wired into `argocd-secret` and the Gitea auth source automatically; they
+are never a login.
+
 ## CLI Commands
 
 ### Provisioning (runs inside VMs)
@@ -567,10 +656,15 @@ components:
   logging: "loki"                 # Options: loki, none (requires monitoring)
   tracing: "otel-tempo"           # Options: otel-tempo, none (requires monitoring; trace→log links need logging)
   karpor: "none"                  # Options: enabled, none (disabled by default — uses ~1.5 CPU, ~2GB RAM)
-  keycloak: "enabled"             # Options: enabled, none (OIDC for kubectl + Grafana SSO)
+  keycloak: "enabled"             # Options: enabled, none (OIDC/SSO for kubectl, Grafana, Argo CD, Gitea)
   vpa: "enabled"                  # Options: enabled, none
   keda: "enabled"                 # Options: enabled, none
   external_dns: "enabled"         # Options: enabled, none (publishes Gateway hosts to the lab DNS)
+  runtime_security: "tetragon"    # Options: tetragon, none (eBPF process/file/network + gated enforcement)
+  cis_scanner: "trivy-operator"   # Options: trivy-operator, none (continuous CIS benchmark + image CVE scan)
+  argocd: "enabled"               # Options: enabled, none (GitOps CD — UI at argocd.<domain>)
+  gitea: "enabled"                # Options: enabled, none (storage Gitea → HTTPS git + OCI registry, SSO)
+  cicd_runner: "enabled"          # Options: enabled, none (in-cluster Gitea Actions runner + Kaniko; needs gitea)
 
 # Lab DNS on the storage node (CoreDNS + etcd); see "Lab DNS"
 dns:
