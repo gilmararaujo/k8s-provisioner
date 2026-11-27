@@ -15,6 +15,13 @@ const (
 	cicdVaultPath = "k8s-provisioner/cicd"
 	// cicdCosignPath holds the persistent cosign signing keypair (+ its password).
 	cicdCosignPath = "k8s-provisioner/cosign"
+	// cicdGiteaAdminPath holds the Gitea admin login (the interactive UI/API
+	// credential), mirrored from the storage node so Vault is a single source of
+	// truth for it instead of only the root-only admin.env file.
+	cicdGiteaAdminPath = "k8s-provisioner/gitea"
+	// giteaAdminEnvRemote is the root-only file on the storage node where the
+	// Gitea provisioning script records the generated admin user and password.
+	giteaAdminEnvRemote = "/etc/gitea/admin.env"
 	// cicdTokenScopes is the least privilege a build needs: push packages (the
 	// registry) and read/write the repo (clone + write-back).
 	cicdTokenScopes   = "write:package,write:repository,read:repository"
@@ -54,6 +61,12 @@ func (c *CICDSecrets) Install() error {
 	}
 	vault := NewVaultClient(c.config.VaultAddress(), token, c.config.VaultCACert())
 
+	// Mirror the Gitea admin login into Vault (once) so it is not only in the
+	// storage node's root-only admin.env. Independent of the CI token below.
+	if err := c.ensureGiteaAdminCredential(vault); err != nil {
+		return err
+	}
+
 	existing, err := vault.ReadSecret(cicdVaultPath)
 	if err != nil {
 		return fmt.Errorf("read CI credential from Vault: %w", err)
@@ -87,6 +100,72 @@ func (c *CICDSecrets) Install() error {
 	fmt.Printf("VSO syncs %s/%s (registry) and %s/%s (cosign key)\n",
 		cicdNamespace, cicdGiteaCISecret, cicdNamespace, cicdCosignSecret)
 	return nil
+}
+
+// ensureGiteaAdminCredential mirrors the Gitea admin login (generated once on the
+// storage node and kept in root-only admin.env) into Vault at
+// secret/k8s-provisioner/gitea, so the credential has a single source of truth and
+// can be retrieved without SSH to storage. Stored once; skipped if already present.
+// A missing credential is non-fatal (warn and continue), so provisioning is not
+// aborted by it; a Vault read error is propagated like the CI-token path.
+func (c *CICDSecrets) ensureGiteaAdminCredential(vault *VaultClient) error {
+	existing, err := vault.ReadSecret(cicdGiteaAdminPath)
+	if err != nil {
+		return fmt.Errorf("read Gitea admin credential from Vault: %w", err)
+	}
+	if existing["admin_password"] != "" {
+		return nil
+	}
+	user, password, err := c.readGiteaAdminCredential()
+	if err != nil {
+		fmt.Printf("Warning: Gitea admin credential not stored in Vault (%v)\n", err)
+		return nil
+	}
+	if err := vault.WriteSecret(cicdGiteaAdminPath, map[string]string{
+		"admin_user":     user,
+		"admin_password": password,
+	}); err != nil {
+		return fmt.Errorf("store Gitea admin credential in Vault: %w", err)
+	}
+	fmt.Printf("Stored the Gitea admin credential in Vault (secret/%s)\n", cicdGiteaAdminPath)
+	return nil
+}
+
+// readGiteaAdminCredential reads the Gitea admin user and password from the
+// root-only admin.env on the storage node over SSH. The file is returned whole and
+// parsed in Go, so the password is only ever a captured value — never placed on a
+// command line and never printed.
+func (c *CICDSecrets) readGiteaAdminCredential() (user, password string, err error) {
+	storageIP := c.config.StorageIP()
+	env, opts, sshUser, usesPassword := sshConnFor(c.config)
+	if usesPassword {
+		if _, ierr := c.exec.RunShell("apt-get install -y sshpass 2>/dev/null || true"); ierr != nil {
+			fmt.Printf("Warning: could not install sshpass: %v\n", ierr)
+		}
+	}
+	// -n so ssh never consumes a caller's stdin; the remote command has no shell
+	// variables, so local quoting (%q) cannot expand the password away.
+	out, err := c.exec.RunShell(fmt.Sprintf("%sssh -n %s %s@%s %q",
+		env, opts, sshUser, storageIP, "sudo cat "+giteaAdminEnvRemote))
+	if err != nil {
+		return "", "", fmt.Errorf("read %s on storage: %w", giteaAdminEnvRemote, err)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "GITEA_ADMIN_USER":
+			user = v
+		case "GITEA_ADMIN_PASSWORD":
+			password = v
+		}
+	}
+	if user == "" || password == "" {
+		return "", "", fmt.Errorf("admin credential not found in %s", giteaAdminEnvRemote)
+	}
+	return user, password, nil
 }
 
 // ensureCosignKey mints a persistent cosign signing keypair (once) and stores it

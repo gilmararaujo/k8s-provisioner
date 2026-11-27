@@ -20,6 +20,42 @@ func TestCICDSecretsInstall_SkipsWhenRunnerDisabled(t *testing.T) {
 	}
 }
 
+func TestReadGiteaAdminCredential_ParsesEnvAndKeepsPasswordOffCommandLine(t *testing.T) {
+	const pw = "0123456789abcdef0123456789abcdef"
+	sh := &fakeShell{outputs: map[string]string{
+		giteaAdminEnvRemote: "GITEA_URL=https://gitea.lab.internal:3000\n" +
+			"GITEA_ADMIN_USER=labadmin\n" +
+			"GITEA_ADMIN_PASSWORD=" + pw + "\n",
+	}}
+
+	user, got, err := NewCICDSecrets(&config.Config{}, sh).readGiteaAdminCredential()
+	if err != nil {
+		t.Fatalf("readGiteaAdminCredential: %v", err)
+	}
+	if user != "labadmin" || got != pw {
+		t.Fatalf("parsed user/password = %q/%q, want labadmin and the env password", user, got)
+	}
+	// The password is sourced from the remote file, never placed on a command line.
+	for _, c := range sh.calls {
+		if strings.Contains(c, pw) {
+			t.Errorf("password leaked onto a command line: %q", c)
+		}
+		if strings.Contains(c, "sudo cat "+giteaAdminEnvRemote) {
+			return
+		}
+	}
+	t.Errorf("expected a 'sudo cat %s' read, got %v", giteaAdminEnvRemote, sh.calls)
+}
+
+func TestReadGiteaAdminCredential_ErrorsWhenPasswordMissing(t *testing.T) {
+	sh := &fakeShell{outputs: map[string]string{
+		giteaAdminEnvRemote: "GITEA_ADMIN_USER=labadmin\n",
+	}}
+	if _, _, err := NewCICDSecrets(&config.Config{}, sh).readGiteaAdminCredential(); err == nil {
+		t.Fatal("expected an error when the admin password is absent")
+	}
+}
+
 func TestCICDGiteaCISecretManifest_SyncsDockerConfigFromVault(t *testing.T) {
 	m := cicdGiteaCISecretManifest("gitea.lab.internal", 3000)
 
