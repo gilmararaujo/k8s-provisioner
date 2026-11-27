@@ -13,6 +13,10 @@ import (
 const (
 	argoCDNamespace      = "argocd"
 	argoCDDefaultVersion = "v3.6.2"
+	// argoCDAdminVaultPath holds the Argo CD admin login in Vault. Argo CD owns
+	// this password (it generates argocd-initial-admin-secret on first install),
+	// so the lab mirrors it here instead of leaving it only in the K8s secret.
+	argoCDAdminVaultPath = "k8s-provisioner/argocd/admin"
 )
 
 // ArgoCD installs Argo CD (GitOps continuous delivery) from the upstream
@@ -56,6 +60,9 @@ func (a *ArgoCD) Install() error {
 	}
 	if err := a.configureRepoTLS(); err != nil {
 		fmt.Printf("Warning: failed to trust the lab CA for Git repos: %v\n", err)
+	}
+	if err := a.mirrorAdminCredentialToVault(); err != nil {
+		fmt.Printf("Warning: could not mirror the ArgoCD admin credential into Vault: %v\n", err)
 	}
 
 	fmt.Printf("ArgoCD %s installed successfully!\n", version)
@@ -216,5 +223,53 @@ func (a *ArgoCD) printAccessInfo() {
 	fmt.Printf("  ArgoCD UI:   https://%s\n", host)
 	fmt.Println("  user:        admin")
 	fmt.Printf("  password:    kubectl -n %s get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d\n", argoCDNamespace)
+	fmt.Printf("               (also mirrored in Vault at secret/%s)\n", argoCDAdminVaultPath)
 	fmt.Println("  CLI (gRPC):  argocd login " + host + " --grpc-web")
+}
+
+// mirrorAdminCredentialToVault copies the admin password Argo CD generates on
+// first install (argocd-initial-admin-secret) into Vault at
+// secret/k8s-provisioner/argocd/admin, so the one admin login Argo CD owns is not
+// the only lab credential living outside Vault. Mirrored once; skipped if already
+// present or if Vault is unavailable. Non-fatal.
+func (a *ArgoCD) mirrorAdminCredentialToVault() error {
+	vault := NewSecretResolver(a.config).Client()
+	if vault == nil {
+		return nil
+	}
+	existing, err := vault.ReadSecret(argoCDAdminVaultPath)
+	if err != nil {
+		return fmt.Errorf("read ArgoCD admin credential from Vault: %w", err)
+	}
+	if existing["password"] != "" {
+		return nil
+	}
+	password, err := a.readInitialAdminPassword()
+	if err != nil {
+		return err
+	}
+	if err := vault.WriteSecret(argoCDAdminVaultPath, map[string]string{
+		"username": "admin",
+		"password": password,
+	}); err != nil {
+		return fmt.Errorf("store ArgoCD admin credential in Vault: %w", err)
+	}
+	fmt.Printf("Stored the ArgoCD admin credential in Vault (secret/%s)\n", argoCDAdminVaultPath)
+	return nil
+}
+
+// readInitialAdminPassword returns the admin password from the
+// argocd-initial-admin-secret. The value is captured and returned, never printed
+// nor placed on a command line.
+func (a *ArgoCD) readInitialAdminPassword() (string, error) {
+	out, err := a.exec.RunShell(fmt.Sprintf(
+		"kubectl -n %s get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d",
+		argoCDNamespace))
+	if err != nil {
+		return "", fmt.Errorf("read argocd-initial-admin-secret: %w", err)
+	}
+	if password := strings.TrimSpace(out); password != "" {
+		return password, nil
+	}
+	return "", fmt.Errorf("argocd-initial-admin-secret has no password yet")
 }

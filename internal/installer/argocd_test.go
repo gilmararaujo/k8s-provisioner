@@ -48,3 +48,25 @@ func TestArgoCDInstall_SkipsWhenDisabled(t *testing.T) {
 	require.NoError(t, NewArgoCD(&config.Config{}, sh).Install(), "disabled install is a no-op")
 	assert.Empty(t, sh.calls, "nothing is applied when components.argocd != enabled")
 }
+
+func TestArgoCDReadInitialAdminPassword_ReadsSecretAndTrims(t *testing.T) {
+	sh := &fakeShell{outputs: map[string]string{"argocd-initial-admin-secret": "s3cr3t-argo\n"}}
+	pw, err := NewArgoCD(&config.Config{}, sh).readInitialAdminPassword()
+	require.NoError(t, err)
+	assert.Equal(t, "s3cr3t-argo", pw, "trailing newline trimmed")
+	require.Len(t, sh.calls, 1)
+	assert.Contains(t, sh.calls[0], "get secret argocd-initial-admin-secret")
+}
+
+func TestArgoCDReadInitialAdminPassword_ErrorsWhenEmpty(t *testing.T) {
+	_, err := NewArgoCD(&config.Config{}, &fakeShell{}).readInitialAdminPassword()
+	assert.Error(t, err, "no password yet is an error, not an empty success")
+}
+
+func TestArgoCDMirrorAdminCredential_NoopWithoutVault(t *testing.T) {
+	// Vault disabled => the resolver has no client => mirroring is a no-op that
+	// must not shell out to read the secret.
+	sh := &fakeShell{}
+	require.NoError(t, NewArgoCD(&config.Config{}, sh).mirrorAdminCredentialToVault())
+	assert.Empty(t, sh.calls, "no Vault, no secret read")
+}
