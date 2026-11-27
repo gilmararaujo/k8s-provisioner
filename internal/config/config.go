@@ -684,6 +684,12 @@ func (c *Config) GiteaEnabled() bool {
 	return c.Components.Gitea == "enabled"
 }
 
+// KeycloakEnabled reports whether the Keycloak OIDC provider is deployed, which
+// gates single sign-on wiring for the lab UIs (Grafana, ArgoCD, Gitea, …).
+func (c *Config) KeycloakEnabled() bool {
+	return c.Components.Keycloak == "enabled"
+}
+
 // CICDRunnerEnabled reports whether the in-cluster Gitea Actions runner
 // (act_runner + Kaniko) should be deployed.
 func (c *Config) CICDRunnerEnabled() bool {

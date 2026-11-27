@@ -64,6 +64,9 @@ func (a *ArgoCD) Install() error {
 	if err := a.mirrorAdminCredentialToVault(); err != nil {
 		fmt.Printf("Warning: could not mirror the ArgoCD admin credential into Vault: %v\n", err)
 	}
+	if err := a.configureOIDC(); err != nil {
+		fmt.Printf("Warning: could not configure ArgoCD OIDC (Keycloak SSO): %v\n", err)
+	}
 
 	fmt.Printf("ArgoCD %s installed successfully!\n", version)
 	a.printAccessInfo()
@@ -272,4 +275,86 @@ func (a *ArgoCD) readInitialAdminPassword() (string, error) {
 		return password, nil
 	}
 	return "", fmt.Errorf("argocd-initial-admin-secret has no password yet")
+}
+
+// configureOIDC wires ArgoCD login to Keycloak (SSO) while leaving the local
+// admin enabled as a break-glass account. It stores the OIDC client secret (from
+// Vault) in argocd-secret, points argocd-cm at the Keycloak realm with the lab CA
+// inlined as rootCA so argocd-server trusts the HTTPS issuer, and maps the
+// k8s-admins group to role:admin in argocd-rbac-cm. No-op without Keycloak or a
+// Vault-stored client secret.
+func (a *ArgoCD) configureOIDC() error {
+	if !a.config.KeycloakEnabled() {
+		return nil
+	}
+	_, clientSecret := NewSecretResolver(a.config).Credential(keycloakArgoCDClientCredential)
+	if clientSecret == "" {
+		fmt.Println("ArgoCD OIDC: no Keycloak client secret in Vault; keeping local login only")
+		return nil
+	}
+	caPEM, err := a.exec.RunShell(
+		"kubectl get secret lab-ca-secret -n cert-manager -o jsonpath='{.data.tls\\.crt}' | base64 -d")
+	if err != nil || strings.TrimSpace(caPEM) == "" {
+		return fmt.Errorf("read lab CA for ArgoCD OIDC trust: %w", err)
+	}
+	// The client secret goes in over stdin so it is never on a command line.
+	if _, err := a.exec.RunShellWithStdin(
+		"kubectl -n "+argoCDNamespace+" patch secret argocd-secret --type merge --patch-file=/dev/stdin",
+		fmt.Sprintf(`{"stringData":{"oidc.keycloak.clientSecret":%q}}`, clientSecret)); err != nil {
+		return fmt.Errorf("store ArgoCD OIDC client secret: %w", err)
+	}
+	if _, err := a.exec.RunShellWithStdin(
+		"kubectl -n "+argoCDNamespace+" patch configmap argocd-cm --type merge --patch-file=/dev/stdin",
+		argoCDOIDCConfigMapPatch(a.config.Host("argocd"), a.config.Host("keycloak"), caPEM)); err != nil {
+		return fmt.Errorf("configure argocd-cm for OIDC: %w", err)
+	}
+	if _, err := a.exec.RunShellWithStdin(
+		"kubectl -n "+argoCDNamespace+" patch configmap argocd-rbac-cm --type merge --patch-file=/dev/stdin",
+		argoCDRBACConfigMapPatch()); err != nil {
+		return fmt.Errorf("configure argocd-rbac-cm for OIDC groups: %w", err)
+	}
+	if _, err := a.exec.RunShell("kubectl -n " + argoCDNamespace + " rollout restart deploy argocd-server"); err != nil {
+		return fmt.Errorf("restart argocd-server: %w", err)
+	}
+	fmt.Println("ArgoCD OIDC (Keycloak SSO) configured; k8s-admins -> admin, local admin kept as break-glass")
+	return nil
+}
+
+// argoCDOIDCConfigMapPatch builds the argocd-cm merge patch: the external URL and
+// an oidc.config block for the Keycloak realm, with the lab CA inlined as rootCA
+// so argocd-server trusts the HTTPS issuer. The client secret is referenced
+// indirectly ($oidc.keycloak.clientSecret), never inlined here.
+func argoCDOIDCConfigMapPatch(argocdHost, keycloakHost, caPEM string) string {
+	oidc := "name: Keycloak\n" +
+		"issuer: https://" + keycloakHost + "/realms/k8s\n" +
+		"clientID: argocd\n" +
+		"clientSecret: $oidc.keycloak.clientSecret\n" +
+		`requestedScopes: ["openid", "profile", "email", "groups"]` + "\n" +
+		"rootCA: |\n" + indentLines(strings.TrimRight(caPEM, "\n"), 2)
+	return "data:\n" +
+		"  url: https://" + argocdHost + "\n" +
+		"  oidc.config: |\n" + indentLines(oidc, 4)
+}
+
+// argoCDRBACConfigMapPatch maps the Keycloak k8s-admins group to ArgoCD's admin
+// role; everyone else authenticated is read-only.
+func argoCDRBACConfigMapPatch() string {
+	return "data:\n" +
+		"  policy.default: role:readonly\n" +
+		"  scopes: '[groups]'\n" +
+		"  policy.csv: |\n" +
+		"    g, k8s-admins, role:admin\n"
+}
+
+// indentLines prefixes every non-empty line of s with n spaces (keeping a
+// trailing newline), for nesting a block scalar inside a YAML patch.
+func indentLines(s string, n int) string {
+	pad := strings.Repeat(" ", n)
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		if l != "" {
+			lines[i] = pad + l
+		}
+	}
+	return strings.Join(lines, "\n") + "\n"
 }

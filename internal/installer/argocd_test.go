@@ -70,3 +70,32 @@ func TestArgoCDMirrorAdminCredential_NoopWithoutVault(t *testing.T) {
 	require.NoError(t, NewArgoCD(&config.Config{}, sh).mirrorAdminCredentialToVault())
 	assert.Empty(t, sh.calls, "no Vault, no secret read")
 }
+
+func TestArgoCDConfigureOIDC_NoopWithoutKeycloak(t *testing.T) {
+	sh := &fakeShell{}
+	cfg := &config.Config{}
+	cfg.Components.Keycloak = "disabled"
+	require.NoError(t, NewArgoCD(cfg, sh).configureOIDC())
+	assert.Empty(t, sh.calls, "no Keycloak, no OIDC wiring")
+}
+
+func TestArgoCDOIDCConfigMapPatch_PointsAtRealmAndTrustsLabCA(t *testing.T) {
+	ca := "-----BEGIN CERTIFICATE-----\nABCDEF\n-----END CERTIFICATE-----\n"
+	p := argoCDOIDCConfigMapPatch("argocd.lab.internal", "keycloak.lab.internal", ca)
+
+	assert.Contains(t, p, "url: https://argocd.lab.internal", "external URL set for the callback")
+	assert.Contains(t, p, "issuer: https://keycloak.lab.internal/realms/k8s")
+	assert.Contains(t, p, "clientID: argocd")
+	assert.Contains(t, p, "clientSecret: $oidc.keycloak.clientSecret", "secret referenced, not inlined")
+	assert.NotContains(t, p, "BEGIN CERTIFICATE-----\n-----END", "the CA body is present, not empty")
+	// The PEM is nested under oidc.config (indent 4) then rootCA (indent 2 more).
+	assert.Contains(t, p, "      -----BEGIN CERTIFICATE-----", "CA inlined as rootCA, indented into the block")
+	assert.Contains(t, p, "      ABCDEF")
+}
+
+func TestArgoCDRBACConfigMapPatch_MapsAdminGroup(t *testing.T) {
+	p := argoCDRBACConfigMapPatch()
+	assert.Contains(t, p, "g, k8s-admins, role:admin", "the admins group gets ArgoCD admin")
+	assert.Contains(t, p, "policy.default: role:readonly", "everyone else is read-only")
+	assert.Contains(t, p, "scopes: '[groups]'", "RBAC reads the groups claim")
+}
