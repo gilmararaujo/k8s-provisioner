@@ -73,7 +73,89 @@ func (g *GiteaCert) Install() error {
 		return err
 	}
 	fmt.Printf("Nodes can now pull over verified HTTPS: %s:%d/<owner>/<image>\n", host, giteaPort)
+
+	if err := g.configureOIDC(); err != nil {
+		fmt.Printf("Warning: could not configure Gitea OIDC (Keycloak SSO): %v\n", err)
+	}
 	return nil
+}
+
+// configureOIDC wires Gitea login to Keycloak (SSO) while keeping the local admin
+// as a break-glass account. Gitea runs on the storage node outside the cluster, so
+// this installs the lab CA into that node's trust store (so Gitea can reach
+// Keycloak's HTTPS discovery endpoint) and adds a one-time openIDConnect auth
+// source mapping the k8s-admins group to Gitea admin. No-op without Keycloak or a
+// Vault-stored client secret.
+func (g *GiteaCert) configureOIDC() error {
+	if !g.config.KeycloakEnabled() {
+		return nil
+	}
+	_, clientSecret := NewSecretResolver(g.config).Credential(keycloakGiteaClientCredential)
+	if clientSecret == "" {
+		fmt.Println("Gitea OIDC: no Keycloak client secret in Vault; keeping local login only")
+		return nil
+	}
+	ca, err := g.exec.RunShell(
+		"kubectl get secret lab-ca-secret -n cert-manager -o jsonpath='{.data.tls\\.crt}' | base64 -d")
+	if err != nil || strings.TrimSpace(ca) == "" {
+		return fmt.Errorf("read lab CA root: %w", err)
+	}
+
+	storageIP := g.config.StorageIP()
+	env, opts, user, usesPassword := sshConnFor(g.config)
+	if usesPassword {
+		if _, err := g.exec.RunShell("apt-get install -y sshpass 2>/dev/null || true"); err != nil {
+			fmt.Printf("Warning: could not install sshpass: %v\n", err)
+		}
+	}
+	dir, err := os.MkdirTemp("", "gitea-oidc")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	caPath := filepath.Join(dir, "lab-ca.crt")
+	if err := os.WriteFile(caPath, []byte(ca), 0o644); err != nil {
+		return err
+	}
+	if _, err := g.exec.RunShell(fmt.Sprintf("%sscp %s %s %s@%s:/tmp/lab-ca.crt",
+		env, opts, caPath, user, storageIP)); err != nil {
+		return fmt.Errorf("copy lab CA to storage: %w", err)
+	}
+	// No -n: bash -s reads the script from the same stdin RunShellWithStdin pipes.
+	ssh := fmt.Sprintf("%sssh %s %s@%s 'sudo bash -s'", env, opts, user, storageIP)
+	if _, err := g.exec.RunShellWithStdin(ssh, giteaOIDCScript(g.config.Host("keycloak"), clientSecret)); err != nil {
+		return fmt.Errorf("configure gitea OIDC on storage: %w", err)
+	}
+	fmt.Println("Gitea OIDC (Keycloak SSO) configured; k8s-admins -> admin, local admin kept as break-glass")
+	return nil
+}
+
+// giteaOIDCScript is the root script run on the storage node: it trusts the lab CA
+// (so Gitea's HTTPS call to Keycloak's discovery endpoint verifies) and adds the
+// openIDConnect auth source once, mapping the k8s-admins group to Gitea admin. The
+// client secret is injected single-quoted (the password charset has no single
+// quote) and fed over stdin, so it is never on a command line. Idempotent: it
+// skips if a "keycloak" source already exists, and restarts Gitea so a freshly
+// trusted CA and the auth source take effect.
+func giteaOIDCScript(keycloakHost, clientSecret string) string {
+	return fmt.Sprintf(`set -e
+install -D -m644 /tmp/lab-ca.crt /usr/local/share/ca-certificates/lab-ca.crt
+update-ca-certificates >/dev/null 2>&1 || true
+rm -f /tmp/lab-ca.crt
+SECRET='%[2]s'
+GV="sudo -u git env GITEA_WORK_DIR=/var/lib/gitea HOME=/var/lib/gitea gitea"
+if $GV admin auth list --config /etc/gitea/app.ini | awk 'NR>1{print $2}' | grep -qx keycloak; then
+  echo "  gitea keycloak auth source already present"
+else
+  $GV admin auth add-oauth --name keycloak --provider openidConnect \
+    --key gitea --secret "$SECRET" \
+    --auto-discover-url https://%[1]s/realms/k8s/.well-known/openid-configuration \
+    --scopes "openid email profile groups" \
+    --group-claim-name groups --admin-group k8s-admins --config /etc/gitea/app.ini
+  echo "  gitea keycloak auth source added"
+fi
+systemctl restart gitea
+`, keycloakHost, clientSecret)
 }
 
 // ensureNodeTrust installs the lab-CA root on every cluster node so CRI-O (the

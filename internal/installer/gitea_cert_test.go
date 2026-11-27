@@ -42,6 +42,48 @@ func TestGiteaHTTPSPromoteScript_FlipsConfigAndRestarts(t *testing.T) {
 	}
 }
 
+func TestGiteaOIDCScript_TrustsCAAddsSourceAndMapsAdmins(t *testing.T) {
+	script := giteaOIDCScript("keycloak.lab.internal", "s3cr3t!@#")
+
+	wants := []string{
+		"/usr/local/share/ca-certificates/lab-ca.crt",       // trust the lab CA
+		"update-ca-certificates",                             // so Gitea can reach Keycloak HTTPS
+		"admin auth add-oauth --name keycloak",              // the OIDC source
+		"--provider openidConnect",                           // OIDC, not plain OAuth2
+		"--key gitea",                                        // the Keycloak client id
+		"https://keycloak.lab.internal/realms/k8s/.well-known/openid-configuration",
+		"--group-claim-name groups",
+		"--admin-group k8s-admins",                           // k8s-admins -> Gitea admin
+		"grep -qx keycloak",                                  // idempotent: skip if present
+		"systemctl restart gitea",
+	}
+	for _, w := range wants {
+		if !strings.Contains(script, w) {
+			t.Errorf("gitea OIDC script missing %q\n---\n%s", w, script)
+		}
+	}
+	// The secret is single-quoted (the password charset has no single quote) and
+	// passed to the CLI via a shell variable, never echoed.
+	if !strings.Contains(script, `SECRET='s3cr3t!@#'`) {
+		t.Errorf("client secret must be injected single-quoted")
+	}
+	if strings.Contains(script, `--secret "s3cr3t`) {
+		t.Errorf("secret must come from the variable, not be inlined on the command")
+	}
+}
+
+func TestGiteaConfigureOIDC_NoopWithoutKeycloak(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Components.Keycloak = "disabled"
+	sh := &fakeShell{}
+	if err := NewGiteaCert(cfg, sh).configureOIDC(); err != nil {
+		t.Fatalf("configureOIDC without Keycloak: %v", err)
+	}
+	if len(sh.calls) != 0 {
+		t.Fatalf("no Keycloak, no OIDC wiring; got %v", sh.calls)
+	}
+}
+
 func TestGiteaCertClusterNodes_WorkersAndControlPlaneNotStorage(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Nodes = []config.NodeConfig{
