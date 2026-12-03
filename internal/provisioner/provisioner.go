@@ -347,7 +347,7 @@ type workloadStep struct {
 func (p *Provisioner) workloadSteps() []workloadStep {
 	enabledMonitoring := func(c *config.Config) bool { return c.Components.Monitoring == "prometheus-stack" }
 
-	return append(append([]workloadStep{
+	return append(append(append([]workloadStep{
 		{
 			build: func(c *config.Config, e executor.CommandExecutor) installer.Installer {
 				return installer.NewMetalLB(c, e)
@@ -473,6 +473,16 @@ func (p *Provisioner) workloadSteps() []workloadStep {
 			},
 			fatal: true,
 		},
+	}, p.cicdSteps()...), p.securitySteps()...), p.backupSteps()...)
+}
+
+// cicdSteps install the GitOps + CI/CD stack (Argo CD, Gitea over HTTPS, the
+// CI/CD secret and the Gitea Actions runner), split out so workloadSteps stays
+// within the function-length limit. They run after the core workloads: Argo CD
+// and Gitea TLS need cert-manager + Istio, and the runner needs Gitea on HTTPS
+// with the registry credential already in Vault.
+func (p *Provisioner) cicdSteps() []workloadStep {
+	return []workloadStep{
 		{
 			// Argo CD (GitOps CD): needs cert-manager + Istio (both earlier and
 			// fatal) to expose its UI. Not fatal — a failure skips GitOps delivery
@@ -510,7 +520,7 @@ func (p *Provisioner) workloadSteps() []workloadStep {
 				return installer.NewCICDRunner(c, e)
 			},
 		},
-	}, p.securitySteps()...), p.backupSteps()...)
+	}
 }
 
 // securitySteps run after the core workloads (they rely on the monitoring stack
