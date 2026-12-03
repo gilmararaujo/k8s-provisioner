@@ -78,6 +78,34 @@ $KCADM create clients/$GRAFANA_ID/protocol-mappers/models -r k8s \
   -s protocolMapper=oidc-group-membership-mapper \
   -s 'config={"full.path":"false","id.token.claim":"true","access.token.claim":"true","userinfo.token.claim":"true","claim.name":"groups"}'
 
+echo "Creating argocd client (confidential)..."
+ARGOCD_ID=$($KCADM create clients -r k8s \
+  -s clientId=argocd \
+  -s publicClient=false \
+  -s 'secret=%s' \
+  -s 'redirectUris=["https://%s/auth/callback"]' \
+  -i)
+$KCADM update clients/$ARGOCD_ID/optional-client-scopes/$GROUPS_SCOPE_ID -r k8s
+$KCADM create clients/$ARGOCD_ID/protocol-mappers/models -r k8s \
+  -s name=groups \
+  -s protocol=openid-connect \
+  -s protocolMapper=oidc-group-membership-mapper \
+  -s 'config={"full.path":"false","id.token.claim":"true","access.token.claim":"true","userinfo.token.claim":"true","claim.name":"groups"}'
+
+echo "Creating gitea client (confidential)..."
+GITEA_ID=$($KCADM create clients -r k8s \
+  -s clientId=gitea \
+  -s publicClient=false \
+  -s 'secret=%s' \
+  -s 'redirectUris=["https://%s/user/oauth2/keycloak/callback"]' \
+  -i)
+$KCADM update clients/$GITEA_ID/optional-client-scopes/$GROUPS_SCOPE_ID -r k8s
+$KCADM create clients/$GITEA_ID/protocol-mappers/models -r k8s \
+  -s name=groups \
+  -s protocol=openid-connect \
+  -s protocolMapper=oidc-group-membership-mapper \
+  -s 'config={"full.path":"false","id.token.claim":"true","access.token.claim":"true","userinfo.token.claim":"true","claim.name":"groups"}'
+
 echo "Creating groups..."
 ADMINS_GID=$($KCADM create groups -r k8s -s name=k8s-admins -i)
 DEVS_GID=$($KCADM create groups -r k8s -s name=k8s-developers -i)
@@ -107,7 +135,11 @@ $KCADM update users/$DEV_UID/groups/$DEVS_GID -r k8s \
   -s realm=k8s -s userId=$DEV_UID -s groupId=$DEVS_GID -n
 
 echo "Keycloak realm configuration completed!"
-`, creds.adminUsername, creds.adminPassword, creds.grafanaSecret, k.config.Host("grafana"), creds.k8sAdminPassword, creds.developerPassword)
+`, creds.adminUsername, creds.adminPassword,
+		creds.grafanaSecret, k.config.Host("grafana"),
+		creds.argocdSecret, k.config.Host("argocd"),
+		creds.giteaSecret, fmt.Sprintf("%s:%d", k.config.Host("gitea"), giteaPort),
+		creds.k8sAdminPassword, creds.developerPassword)
 
 	pod, err := k.exec.RunShell("kubectl get pods -n keycloak -l app=keycloak -o jsonpath='{.items[0].metadata.name}'")
 	if err != nil {

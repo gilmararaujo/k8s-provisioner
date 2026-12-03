@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	seaweedAdminEnvRemote = "/etc/seaweedfs/s3-admin.env" // written by vagrant/scripts/storage-seaweedfs.sh
-	backupS3VaultPath     = "backup-s3"                   // Vault KV secret/data/backup-s3, shared by etcd-backup and Velero
+	seaweedAdminEnvRemote = "/etc/seaweedfs/s3-admin.env"      // written by vagrant/scripts/storage-seaweedfs.sh
+	backupS3VaultPath     = "k8s-provisioner/backup-s3"        // Vault KV secret/data/k8s-provisioner/backup-s3, shared by etcd-backup and Velero
 )
 
 // resolveBackupS3Creds returns the SeaweedFS S3 access/secret key for the backup

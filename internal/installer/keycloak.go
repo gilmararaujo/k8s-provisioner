@@ -20,6 +20,8 @@ type keycloakCreds struct {
 	postgresUsername  string
 	postgresPassword  string
 	grafanaSecret     string
+	argocdSecret      string
+	giteaSecret       string
 	k8sAdminPassword  string
 	developerPassword string
 }

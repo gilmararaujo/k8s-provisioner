@@ -37,6 +37,10 @@ var (
 	keycloakGrafanaClientCredential = labCredential{path: "k8s-provisioner/keycloak/clients/grafana",
 		loginKey: "client_id", login: "grafana", secretKey: "client_secret",
 		legacySecretKey: "keycloak_grafana_client_secret"}
+	keycloakArgoCDClientCredential = labCredential{path: "k8s-provisioner/keycloak/clients/argocd",
+		loginKey: "client_id", login: "argocd", secretKey: "client_secret"}
+	keycloakGiteaClientCredential = labCredential{path: "k8s-provisioner/keycloak/clients/gitea",
+		loginKey: "client_id", login: "gitea", secretKey: "client_secret"}
 	keycloakK8sAdminCredential = labCredential{path: "k8s-provisioner/keycloak/users/k8sadmin",
 		loginKey: "username", login: "k8sadmin", secretKey: "password",
 		legacySecretKey: "keycloak_k8sadmin_password"}
@@ -51,6 +55,8 @@ func labCredentials() []labCredential {
 		keycloakAdminCredential,
 		keycloakPostgresCredential,
 		keycloakGrafanaClientCredential,
+		keycloakArgoCDClientCredential,
+		keycloakGiteaClientCredential,
 		keycloakK8sAdminCredential,
 		keycloakDeveloperCredential,
 	}

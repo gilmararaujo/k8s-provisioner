@@ -17,7 +17,7 @@ const (
 // Velero installs Velero via its official Helm chart, backing up to the SeaweedFS
 // S3 store on the storage node. PV data is captured with the node-agent (kopia
 // File System Backup) because the NFS StorageClasses have no CSI snapshot support.
-// S3 credentials come from Vault (shared with the etcd backup via secret/data/backup-s3).
+// S3 credentials come from Vault (shared with the etcd backup via secret/data/k8s-provisioner/backup-s3).
 type Velero struct {
 	config *config.Config
 	exec   executor.ShellExecutor
@@ -130,6 +130,16 @@ configuration:
   defaultVolumesToFsBackup: true
 snapshotsEnabled: false
 deployNodeAgent: true
+# Expose Velero's Prometheus metrics and let the monitoring stack scrape them
+# (Prometheus selects every ServiceMonitor; the lab dashboard's backup section
+# reads velero_backup_* from here).
+metrics:
+  enabled: true
+  scrapeInterval: 30s
+  serviceMonitor:
+    enabled: true
+    additionalLabels:
+      release: prometheus-stack
 schedules:
   daily:
     disabled: false

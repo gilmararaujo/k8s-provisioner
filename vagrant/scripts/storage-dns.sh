@@ -90,7 +90,11 @@ EOF
 # Metrics on :9153 (both server blocks share the listener) are scraped by the
 # cluster Prometheus for the lab dashboard.
 printf '%s\n' "$LAB_HOSTS" | awk -v d="$DOMAIN" 'NF==2 {print $1, $2"."d}' > /etc/coredns/lab.hosts
+# Out-of-cluster storage services get a static record here (ExternalDNS only
+# publishes in-cluster Istio Gateway hosts): Vault and Gitea both live on this
+# node, reached as <name>.$DOMAIN instead of a bare IP.
 echo "${STORAGE_IP} vault.${DOMAIN}" >> /etc/coredns/lab.hosts
+echo "${STORAGE_IP} gitea.${DOMAIN}" >> /etc/coredns/lab.hosts
 
 cat > /etc/coredns/Corefile <<EOF
 ${DOMAIN}:53 {
@@ -141,6 +145,17 @@ EOF
 systemctl daemon-reload
 systemctl enable etcd coredns
 systemctl restart etcd coredns
+
+# Point the storage node's OWN resolver at CoreDNS (127.0.0.1) so lab.internal
+# names (gitea.$DOMAIN, vault.$DOMAIN, the nodes) resolve here too — not only on
+# the Mac (/etc/resolver) and in-cluster (cluster CoreDNS forwards lab.internal).
+# dhcpcd regenerates /etc/resolv.conf from the eth0 DHCP lease on every boot but
+# prepends /etc/resolv.conf.head first, so this is reboot-safe. CoreDNS's "."
+# block forwards all non-lab queries upstream, so internet DNS keeps working; the
+# original DHCP servers stay listed after 127.0.0.1 as a fallback.
+echo "nameserver 127.0.0.1" > /etc/resolv.conf.head
+dhcpcd -n eth0 >/dev/null 2>&1 || true   # rebind now so the change applies without a reboot
+grep -q "^nameserver 127.0.0.1" /etc/resolv.conf || sed -i '1i nameserver 127.0.0.1' /etc/resolv.conf
 
 for _ in $(seq 1 15); do
   if dig +short @"${STORAGE_IP}" "storage.${DOMAIN}" 2>/dev/null | grep -q "${STORAGE_IP}"; then

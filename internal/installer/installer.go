@@ -35,6 +35,7 @@ var (
 	_ Installer = (*EtcdEncryption)(nil)
 	_ Installer = (*EtcdBackup)(nil)
 	_ Installer = (*Velero)(nil)
+	_ Installer = (*Tetragon)(nil)
 )
 
 func (m *MetalLB) Name() string              { return "MetalLB" }
@@ -58,3 +59,4 @@ func (c *Calico) Name() string               { return "Calico CNI" }
 func (e *EtcdEncryption) Name() string       { return "etcd encryption at rest (Vault KMS)" }
 func (b *EtcdBackup) Name() string           { return "etcd snapshot backup (SeaweedFS S3)" }
 func (v *Velero) Name() string               { return "Velero (cluster backup to SeaweedFS S3)" }
+func (t *Tetragon) Name() string             { return "Tetragon (eBPF runtime security)" }

@@ -128,9 +128,13 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-EnvironmentFile=%s
-ExecStartPre=/bin/mkdir -p %s
-ExecStart=%s
+EnvironmentFile=%[1]s
+ExecStartPre=/bin/mkdir -p %[2]s
+# Remove a stale socket left by an unclean shutdown/reboot. The plugin refuses to
+# bind an existing socket ("address already in use") and crash-loops, which leaves
+# the API server unable to decrypt Secrets after the node comes back up.
+ExecStartPre=/bin/rm -f %[2]s/vaultkms.socket
+ExecStart=%[3]s
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes

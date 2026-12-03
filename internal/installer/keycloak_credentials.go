@@ -15,7 +15,7 @@ func (k *Keycloak) resolveCredentials() (keycloakCreds, error) {
 	// comes from its own path (see labCredential) and these are only the
 	// fallback when Vault cannot be read.
 	gen := map[string]string{}
-	for _, name := range []string{"admin", "postgres", "grafana", "k8sadmin", "developer"} {
+	for _, name := range []string{"admin", "postgres", "grafana", "argocd", "gitea", "k8sadmin", "developer"} {
 		val, err := generatePassword(20)
 		if err != nil {
 			return keycloakCreds{}, fmt.Errorf("generate %s credential: %w", name, err)
@@ -29,6 +29,8 @@ func (k *Keycloak) resolveCredentials() (keycloakCreds, error) {
 		postgresUsername:  "keycloak",
 		postgresPassword:  gen["postgres"],
 		grafanaSecret:     gen["grafana"],
+		argocdSecret:      gen["argocd"],
+		giteaSecret:       gen["gitea"],
 		k8sAdminPassword:  gen["k8sadmin"],
 		developerPassword: gen["developer"],
 	}
@@ -66,6 +68,8 @@ func (k *Keycloak) resolveCredentials() (keycloakCreds, error) {
 		{keycloakAdminCredential, &creds.adminUsername, &creds.adminPassword},
 		{keycloakPostgresCredential, &creds.postgresUsername, &creds.postgresPassword},
 		{keycloakGrafanaClientCredential, nil, &creds.grafanaSecret},
+		{keycloakArgoCDClientCredential, nil, &creds.argocdSecret},
+		{keycloakGiteaClientCredential, nil, &creds.giteaSecret},
 		{keycloakK8sAdminCredential, nil, &creds.k8sAdminPassword},
 		{keycloakDeveloperCredential, nil, &creds.developerPassword},
 	} {
