@@ -122,6 +122,7 @@ type VersionsConfig struct {
 	Keycloak           string `yaml:"keycloak"`
 	Postgres           string `yaml:"postgres"`
 	Kiali              string `yaml:"kiali"`
+	ArgoCD             string `yaml:"argocd"` // Argo CD install manifest tag (GitOps CD)
 	NodeExporter       string `yaml:"node_exporter"`
 	KubeStateMetrics   string `yaml:"kube_state_metrics"`
 	MetricsServer      string `yaml:"metrics_server"`
@@ -139,6 +140,11 @@ type VersionsConfig struct {
 	Seaweedfs          string `yaml:"seaweedfs"`          // SeaweedFS S3 backup store on the storage node (read by vagrant/Vagrantfile)
 	Velero             string `yaml:"velero"`             // Velero Helm chart version
 	VeleroPluginAWS    string `yaml:"velero_plugin_aws"`  // velero-plugin-for-aws image tag (S3/SeaweedFS object store)
+	Tetragon           string `yaml:"tetragon"`           // Tetragon Helm chart (eBPF runtime security)
+	ActRunner          string `yaml:"act_runner"`         // gitea/runner (act_runner) image tag for the in-cluster CI runner
+	Trivy              string `yaml:"trivy"`              // Trivy CLI version fetched into the runner (image vulnerability scan)
+	Cosign             string `yaml:"cosign"`             // cosign CLI version fetched into the runner (sign/attest)
+	TrivyOperator      string `yaml:"trivy_operator"`      // trivy-operator Helm chart (continuous CIS compliance scanning)
 }
 
 type NetworkConfig struct {
@@ -176,6 +182,32 @@ type ComponentsConfig struct {
 	// by Vault's Transit engine; "none" (or empty) leaves Secrets unencrypted in
 	// etcd. Requires vault.enabled.
 	EtcdEncryption string `yaml:"etcd_encryption"`
+
+	// RuntimeSecurity: "tetragon" installs Tetragon (eBPF runtime security) for
+	// process/file/network observability and in-kernel enforcement; "none" (or
+	// empty) skips it. Complements the API server audit log.
+	RuntimeSecurity string `yaml:"runtime_security"`
+
+	// ArgoCD: "enabled" installs Argo CD (GitOps continuous delivery) and exposes
+	// its UI through the Istio gateway; "none" (or empty) skips it.
+	ArgoCD string `yaml:"argocd"`
+
+	// Gitea: "enabled" wires the storage-node Gitea into the cluster — issues its
+	// TLS certificate from the lab CA so it serves HTTPS (git + OCI registry) and
+	// trusts that cert on the nodes; "none" (or empty) leaves Gitea on plain HTTP.
+	// The Gitea binary itself is always provisioned on the storage node by Vagrant.
+	Gitea string `yaml:"gitea"`
+
+	// CICDRunner: "enabled" deploys the in-cluster Gitea Actions runner
+	// (act_runner) that builds images with Kaniko and pushes them to the Gitea
+	// registry; "none" (or empty) skips it. Requires gitea: "enabled".
+	CICDRunner string `yaml:"cicd_runner"`
+
+	// CISScanner: "trivy-operator" installs the trivy-operator, which runs the
+	// CIS Kubernetes Benchmark continuously (ClusterComplianceReport) and exports
+	// the pass/fail counts to Prometheus for the lab dashboard; "none" (or empty)
+	// skips it. Independent of the kube-bench one-shot audit.
+	CISScanner string `yaml:"cis_scanner"`
 }
 
 type KarporAIConfig struct {
@@ -522,6 +554,17 @@ func (c *Config) EtcdEncryptionEnabled() bool {
 	return c.Components.EtcdEncryption == "vault-kms"
 }
 
+// TetragonEnabled reports whether Tetragon runtime security should be installed.
+func (c *Config) TetragonEnabled() bool {
+	return c.Components.RuntimeSecurity == "tetragon"
+}
+
+// TrivyOperatorEnabled reports whether the trivy-operator (continuous CIS
+// compliance scanning) should be installed.
+func (c *Config) TrivyOperatorEnabled() bool {
+	return c.Components.CISScanner == "trivy-operator"
+}
+
 // EtcdBackupEnabled reports whether the control-plane etcd snapshot timer should
 // be installed. It needs a storage node (which runs the SeaweedFS S3 target) and
 // Vault (which holds the S3 credentials).
@@ -627,6 +670,30 @@ func (c *Config) Host(name string) string {
 // ExternalDNSEnabled reports whether ExternalDNS publishes the lab hostnames.
 func (c *Config) ExternalDNSEnabled() bool {
 	return c.Components.ExternalDNS == "enabled"
+}
+
+// ArgoCDEnabled reports whether Argo CD (GitOps CD) should be installed.
+func (c *Config) ArgoCDEnabled() bool {
+	return c.Components.ArgoCD == "enabled"
+}
+
+// GiteaEnabled reports whether the storage-node Gitea should be wired into the
+// cluster: issued a lab-CA TLS certificate (HTTPS for git + the OCI registry)
+// and trusted on the nodes. The Gitea binary is always provisioned by Vagrant.
+func (c *Config) GiteaEnabled() bool {
+	return c.Components.Gitea == "enabled"
+}
+
+// KeycloakEnabled reports whether the Keycloak OIDC provider is deployed, which
+// gates single sign-on wiring for the lab UIs (Grafana, ArgoCD, Gitea, …).
+func (c *Config) KeycloakEnabled() bool {
+	return c.Components.Keycloak == "enabled"
+}
+
+// CICDRunnerEnabled reports whether the in-cluster Gitea Actions runner
+// (act_runner + Kaniko) should be deployed.
+func (c *Config) CICDRunnerEnabled() bool {
+	return c.Components.CICDRunner == "enabled"
 }
 
 func (c *Config) Workers() []NodeConfig {

@@ -26,6 +26,14 @@ var (
 	storageSection []byte
 	//go:embed dashboards/security.json
 	securitySection []byte
+	//go:embed dashboards/runtime-security.json
+	runtimeSecuritySection []byte
+	//go:embed dashboards/cis-compliance.json
+	cisComplianceSection []byte
+	//go:embed dashboards/image-vulnerabilities.json
+	imageVulnSection []byte
+	//go:embed dashboards/velero.json
+	veleroSection []byte
 )
 
 // The lab dashboard: one screen, one collapsible row per concern. The Resources
@@ -87,9 +95,26 @@ func (m *Monitoring) labDashboardSections() [][]byte {
 	if m.config.StorageIP() != "" {
 		sections = append(sections, storageSection)
 	}
+	// Backup health sits with storage: Velero's backups land on the storage
+	// node's object store. Metrics-only (no Loki needed), so it is gated solely
+	// on Velero being installed.
+	if m.config.VeleroEnabled() {
+		sections = append(sections, veleroSection)
+	}
 	loki := m.config.Components.Logging == "loki"
 	if loki {
 		sections = append(sections, securitySection)
+	}
+	// Runtime security needs both the metrics (always scraped) and the events,
+	// which only reach the dashboard's logs panel when Loki collects them.
+	if m.config.TetragonEnabled() && loki {
+		sections = append(sections, runtimeSecuritySection)
+	}
+	// Continuous CIS benchmark + image vulnerabilities: both come from the
+	// trivy-operator's Prometheus metrics, so they need only the operator (no
+	// Loki). CIS (cluster posture) first, then per-image CVEs.
+	if m.config.TrivyOperatorEnabled() {
+		sections = append(sections, cisComplianceSection, imageVulnSection)
 	}
 	if labDNS && m.config.ExternalDNSEnabled() && loki {
 		sections = append(sections, labDNSLogsSection)
@@ -132,8 +157,8 @@ func buildLabDashboard(resourceReview []byte, timezone string, sections ...[]byt
 	d["panels"] = panels
 	d["uid"] = labDashboardUID
 	d["title"] = "k8s-lab"
-	d["tags"] = []string{"k8s-lab", "kubernetes", "resources", "dns", "certificates", "control-plane", "security"}
-	d["description"] = "Lab overview: workload resources, DNS SLOs, cluster and lab DNS, certificate expiry, control plane health and API server audit."
+	d["tags"] = []string{"k8s-lab", "kubernetes", "resources", "dns", "certificates", "control-plane", "security", "runtime-security", "backup"}
+	d["description"] = "Lab overview: workload resources, DNS SLOs, cluster and lab DNS, certificate expiry, control plane health, API server audit, kernel runtime security and cluster backup health."
 	// The lab is rebuilt often; a week-long default range is mostly empty.
 	d["time"] = map[string]string{"from": "now-6h", "to": "now"}
 	// The lab's timezone, not the viewer's browser (upstream: "browser").

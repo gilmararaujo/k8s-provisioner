@@ -140,6 +140,13 @@ rules:
 // of Prometheus' reach. They listen on all addresses here. The controller
 // manager and scheduler still require an authorized token for /metrics; etcd's
 // metrics port serves metrics and health only, over plain HTTP, never data.
+//
+// CIS hardening: --profiling=false on the apiserver, controller-manager and
+// scheduler turns off the debug pprof endpoints (unused, and distinct from the
+// /metrics Prometheus scrapes). --service-account-extend-token-expiration=false
+// drops the legacy long-token compatibility net; every in-cluster client uses a
+// token-refreshing client-go (>=1.22), so no workload relies on the extension
+// (apiserver serviceaccount_stale_tokens_total stays 0).
 const kubeadmConfigTemplate = `apiVersion: kubeadm.k8s.io/v1beta4
 kind: InitConfiguration
 localAPIEndpoint:
@@ -160,6 +167,10 @@ apiServer:
     value: "-"
   - name: kubelet-certificate-authority
     value: /etc/kubernetes/pki/ca.crt
+  - name: profiling
+    value: "false"
+  - name: service-account-extend-token-expiration
+    value: "false"
   extraVolumes:
   - name: audit-policy
     hostPath: /etc/kubernetes/audit
@@ -170,10 +181,14 @@ controllerManager:
   extraArgs:
   - name: bind-address
     value: 0.0.0.0
+  - name: profiling
+    value: "false"
 scheduler:
   extraArgs:
   - name: bind-address
     value: 0.0.0.0
+  - name: profiling
+    value: "false"
 etcd:
   local:
     extraArgs:
@@ -216,6 +231,26 @@ func (p *Provisioner) writeKubeadmConfig() (string, error) {
 	return configPath, nil
 }
 
+// etcdOwnershipScript sets /var/lib/etcd to etcd:etcd for CIS 1.1.12. etcd runs
+// as root in its static pod, so root keeps full access regardless of ownership —
+// this only relabels the directory to satisfy the benchmark without risking an
+// etcd crashloop. Creates the etcd system user/group first if they are absent.
+const etcdOwnershipScript = `set -e
+getent group etcd >/dev/null || groupadd --system etcd
+getent passwd etcd >/dev/null || useradd --system --gid etcd --home-dir /var/lib/etcd --shell /sbin/nologin etcd
+chown etcd:etcd /var/lib/etcd`
+
+// hardenEtcdDataDir applies etcdOwnershipScript on the control-plane node after
+// kubeadm init has created /var/lib/etcd. Non-fatal for the caller.
+func (p *Provisioner) hardenEtcdDataDir() error {
+	if p.dryRun {
+		fmt.Println("[dry-run] would set /var/lib/etcd ownership to etcd:etcd")
+		return nil
+	}
+	_, err := p.exec.RunShell(etcdOwnershipScript)
+	return err
+}
+
 // InitCluster bootstraps the Kubernetes control plane and generates the join
 // command for worker nodes. It does NOT install any workloads — call
 // InstallWorkloads after all workers have joined.
@@ -244,6 +279,11 @@ func (p *Provisioner) InitCluster() error {
 		if _, err := p.exec.RunShell(cmd); err != nil {
 			return err
 		}
+	}
+
+	fmt.Println("\n>>> Hardening etcd data directory ownership (CIS 1.1.12)...")
+	if err := p.hardenEtcdDataDir(); err != nil {
+		fmt.Printf("Warning: could not set etcd data dir ownership: %v\n", err)
 	}
 
 	fmt.Println("\n>>> Removing control-plane taint...")
@@ -307,7 +347,7 @@ type workloadStep struct {
 func (p *Provisioner) workloadSteps() []workloadStep {
 	enabledMonitoring := func(c *config.Config) bool { return c.Components.Monitoring == "prometheus-stack" }
 
-	return append([]workloadStep{
+	return append(append(append([]workloadStep{
 		{
 			build: func(c *config.Config, e executor.CommandExecutor) installer.Installer {
 				return installer.NewMetalLB(c, e)
@@ -433,7 +473,82 @@ func (p *Provisioner) workloadSteps() []workloadStep {
 			},
 			fatal: true,
 		},
-	}, p.backupSteps()...)
+	}, p.cicdSteps()...), p.securitySteps()...), p.backupSteps()...)
+}
+
+// cicdSteps install the GitOps + CI/CD stack (Argo CD, Gitea over HTTPS, the
+// CI/CD secret and the Gitea Actions runner), split out so workloadSteps stays
+// within the function-length limit. They run after the core workloads: Argo CD
+// and Gitea TLS need cert-manager + Istio, and the runner needs Gitea on HTTPS
+// with the registry credential already in Vault.
+func (p *Provisioner) cicdSteps() []workloadStep {
+	return []workloadStep{
+		{
+			// Argo CD (GitOps CD): needs cert-manager + Istio (both earlier and
+			// fatal) to expose its UI. Not fatal — a failure skips GitOps delivery
+			// rather than aborting the run.
+			enabled: (*config.Config).ArgoCDEnabled,
+			build: func(c *config.Config, e executor.CommandExecutor) installer.Installer {
+				return installer.NewArgoCD(c, e)
+			},
+		},
+		{
+			// Gitea TLS: issue the storage-node Gitea a lab-CA certificate and
+			// promote git + the OCI registry to HTTPS. Needs cert-manager (earlier,
+			// fatal). Not fatal — a failure leaves Gitea on HTTP rather than
+			// aborting the run.
+			enabled: (*config.Config).GiteaEnabled,
+			build: func(c *config.Config, e executor.CommandExecutor) installer.Installer {
+				return installer.NewGiteaCert(c, e)
+			},
+		},
+		{
+			// CI/CD secrets: mint a scoped Gitea token, store it in Vault and have
+			// VSO sync cicd/gitea-ci. Runs before the runner so the registry
+			// credential exists. Not fatal.
+			enabled: (*config.Config).CICDRunnerEnabled,
+			build: func(c *config.Config, e executor.CommandExecutor) installer.Installer {
+				return installer.NewCICDSecrets(c, e)
+			},
+		},
+		{
+			// CI/CD runner (Gitea Actions + Kaniko): needs Gitea wired for HTTPS
+			// (the lab CA and registry). Not fatal — a failure skips in-cluster
+			// builds rather than aborting the run.
+			enabled: (*config.Config).CICDRunnerEnabled,
+			build: func(c *config.Config, e executor.CommandExecutor) installer.Installer {
+				return installer.NewCICDRunner(c, e)
+			},
+		},
+	}
+}
+
+// securitySteps run after the core workloads (they rely on the monitoring stack
+// and Loki being up to surface metrics and events), split out so workloadSteps
+// stays within the function-length limit.
+func (p *Provisioner) securitySteps() []workloadStep {
+	return []workloadStep{
+		{
+			// Tetragon (eBPF runtime security): process/file/network observability
+			// and in-kernel enforcement. Not fatal — a failure skips runtime
+			// security rather than aborting the run.
+			enabled: (*config.Config).TetragonEnabled,
+			build: func(c *config.Config, e executor.CommandExecutor) installer.Installer {
+				return installer.NewTetragon(c, e)
+			},
+		},
+		{
+			// trivy-operator (continuous CIS benchmark): keeps the CIS
+			// ClusterComplianceReport reconciled and exports its pass/fail counts
+			// to Prometheus for the lab dashboard. Not fatal — a failure skips the
+			// compliance panel rather than aborting the run. Runs after the
+			// monitoring stack so its ServiceMonitor CRD exists to be scraped.
+			enabled: (*config.Config).TrivyOperatorEnabled,
+			build: func(c *config.Config, e executor.CommandExecutor) installer.Installer {
+				return installer.NewTrivyOperator(c, e)
+			},
+		},
+	}
 }
 
 // backupSteps are the backup installers, split out so workloadSteps stays within

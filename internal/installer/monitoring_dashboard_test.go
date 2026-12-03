@@ -96,6 +96,23 @@ func TestLabDashboardSections_FollowConfig(t *testing.T) {
 	assert.Equal(t, [][]byte{slosSection, clusterDNSSection, labDNSSection, certificatesSection, controlPlaneSection, storageSection, securitySection, labDNSLogsSection},
 		m.labDashboardSections(), "the collapsed change log goes last")
 
+	cfg.Components.RuntimeSecurity = "tetragon"
+	assert.Equal(t, [][]byte{slosSection, clusterDNSSection, labDNSSection, certificatesSection, controlPlaneSection, storageSection, securitySection, runtimeSecuritySection, labDNSLogsSection},
+		m.labDashboardSections(), "runtime security sits after the audit section, before the change log")
+	cfg.Components.RuntimeSecurity = ""
+
+	cfg.Components.CISScanner = "trivy-operator"
+	assert.Equal(t, [][]byte{slosSection, clusterDNSSection, labDNSSection, certificatesSection, controlPlaneSection, storageSection, securitySection, cisComplianceSection, imageVulnSection, labDNSLogsSection},
+		m.labDashboardSections(), "CIS then image vulnerabilities sit after the audit section and need no Loki")
+	cfg.Components.CISScanner = ""
+
+	cfg.Backup.Velero.Enabled = true
+	cfg.Vault.Enabled = true // VeleroEnabled also needs Vault + the storage node (already set)
+	assert.Equal(t, [][]byte{slosSection, clusterDNSSection, labDNSSection, certificatesSection, controlPlaneSection, storageSection, veleroSection, securitySection, labDNSLogsSection},
+		m.labDashboardSections(), "backup health sits right after storage")
+	cfg.Backup.Velero.Enabled = false
+	cfg.Vault.Enabled = false
+
 	cfg.Nodes = nil // no storage node, no lab DNS
 	assert.Equal(t, [][]byte{slosSection, clusterDNSSection, certificatesSection, controlPlaneSection, securitySection}, m.labDashboardSections())
 }
