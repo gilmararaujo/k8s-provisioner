@@ -158,6 +158,7 @@ type VersionsConfig struct {
 	Trivy              string `yaml:"trivy"`              // Trivy CLI version fetched into the runner (image vulnerability scan)
 	Cosign             string `yaml:"cosign"`             // cosign CLI version fetched into the runner (sign/attest)
 	TrivyOperator      string `yaml:"trivy_operator"`      // trivy-operator Helm chart (continuous CIS compliance scanning)
+	GVisor             string `yaml:"gvisor"`              // gVisor dated release (runsc sandbox runtime), e.g. "20260622.0"
 }
 
 type NetworkConfig struct {
@@ -221,6 +222,14 @@ type ComponentsConfig struct {
 	// the pass/fail counts to Prometheus for the lab dashboard; "none" (or empty)
 	// skips it. Independent of the kube-bench one-shot audit.
 	CISScanner string `yaml:"cis_scanner"`
+
+	// Sandbox: "gvisor" installs the gVisor (runsc) sandbox runtime on every node
+	// and creates a RuntimeClass named "gvisor"; workloads opt in with
+	// runtimeClassName: gvisor to run inside a userspace kernel sandbox (defense
+	// against container escape, tenant isolation practice). Uses the systrap
+	// platform, so no nested KVM is required. "none" (or empty) skips it. Pods that
+	// do not request the RuntimeClass keep running under the default runc runtime.
+	Sandbox string `yaml:"sandbox"`
 }
 
 type KarporAIConfig struct {
@@ -359,6 +368,11 @@ func (c *Config) Validate() error {
 		errors = append(errors, "components.etcd_encryption is \"vault-kms\" but vault.enabled is false (the KMS key lives in Vault)")
 	}
 
+	// The gVisor runtime is pinned to a dated release downloaded onto the nodes.
+	if c.GVisorEnabled() && c.Versions.GVisor == "" {
+		errors = append(errors, "components.sandbox is \"gvisor\" but versions.gvisor is empty (pin a dated release, e.g. \"20260622.0\")")
+	}
+
 	errors = append(errors, c.validateLabDNS()...)
 
 	// Provisioning validation
@@ -390,6 +404,7 @@ func (c *Config) Validate() error {
 		{"components.vpa", c.Components.VPA, []string{"enabled", "disabled", "none"}},
 		{"components.keda", c.Components.KEDA, []string{"enabled", "disabled", "none"}},
 		{"components.external_dns", c.Components.ExternalDNS, []string{"enabled", "disabled", "none"}},
+		{"components.sandbox", c.Components.Sandbox, []string{"gvisor", "none"}},
 	}
 	for _, e := range enumChecks {
 		if e.value == "" {
@@ -576,6 +591,12 @@ func (c *Config) TetragonEnabled() bool {
 // compliance scanning) should be installed.
 func (c *Config) TrivyOperatorEnabled() bool {
 	return c.Components.CISScanner == "trivy-operator"
+}
+
+// GVisorEnabled reports whether the gVisor (runsc) sandbox runtime should be
+// installed on the nodes and exposed as the "gvisor" RuntimeClass.
+func (c *Config) GVisorEnabled() bool {
+	return c.Components.Sandbox == "gvisor"
 }
 
 // EtcdBackupEnabled reports whether the control-plane etcd snapshot timer should

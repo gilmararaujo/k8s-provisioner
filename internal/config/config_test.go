@@ -604,3 +604,46 @@ func TestValidate_EtcdEncryptionRequiresVault(t *testing.T) {
 		assert.NotContains(t, err.Error(), "etcd_encryption")
 	}
 }
+
+func TestGVisorEnabled(t *testing.T) {
+	cfg := &Config{}
+	assert.False(t, cfg.GVisorEnabled(), "empty sandbox is off")
+	cfg.Components.Sandbox = "none"
+	assert.False(t, cfg.GVisorEnabled())
+	cfg.Components.Sandbox = "gvisor"
+	assert.True(t, cfg.GVisorEnabled())
+}
+
+func TestValidate_SandboxGVisorRequiresVersion(t *testing.T) {
+	cfg := &Config{
+		Cluster:    ClusterConfig{Name: "t", PodCIDR: "10.244.0.0/16", ServiceCIDR: "10.96.0.0/12"},
+		Versions:   VersionsConfig{Kubernetes: "1.32", CriO: "v1.32"}, // gvisor version missing
+		Network:    NetworkConfig{Interface: "eth1", ControlPlaneIP: "192.168.56.10"},
+		Storage:    StorageConfig{NFSPath: "/exports"},
+		Nodes:      []NodeConfig{{Name: "cp", Role: "controlplane"}},
+		Components: ComponentsConfig{Sandbox: "gvisor"},
+	}
+	err := cfg.Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "versions.gvisor is empty")
+
+	// Pinning a version clears the complaint.
+	cfg.Versions.GVisor = "20260622.0"
+	if err := cfg.Validate(); err != nil {
+		assert.NotContains(t, err.Error(), "versions.gvisor")
+	}
+}
+
+func TestValidate_InvalidSandboxEnum(t *testing.T) {
+	cfg := &Config{
+		Cluster:    ClusterConfig{Name: "t", PodCIDR: "10.244.0.0/16", ServiceCIDR: "10.96.0.0/12"},
+		Versions:   VersionsConfig{Kubernetes: "1.32", CriO: "v1.32"},
+		Network:    NetworkConfig{Interface: "eth1", ControlPlaneIP: "192.168.56.10"},
+		Storage:    StorageConfig{NFSPath: "/exports"},
+		Nodes:      []NodeConfig{{Name: "cp", Role: "controlplane"}},
+		Components: ComponentsConfig{Sandbox: "gViSoR"}, // wrong case
+	}
+	err := cfg.Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "components.sandbox 'gViSoR' is invalid")
+}

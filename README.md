@@ -24,6 +24,7 @@ Kubernetes cluster provisioner written in Go for lab environments. Supports macO
 | Secrets Sync | Vault Secrets Operator (VSO) 1.6 |
 | Encryption at rest | Kubernetes Secrets in etcd via Vault KMS (Transit; vault-kubernetes-kms 1.4.0) |
 | Runtime Security | Tetragon 1.8.0 (eBPF process/file/network observability + gated in-kernel enforcement) |
+| Workload Sandboxing | gVisor (runsc) 20260622.0 — opt-in `gvisor` RuntimeClass (userspace kernel, systrap platform) for container-escape defense; see `docs/exercises/gvisor-escape.md` |
 | Security Scanning | trivy-operator 0.38.1 — continuous CIS benchmark (`ClusterComplianceReport`) + per-image CVE `VulnerabilityReport`s, both exported to Prometheus/dashboard |
 | CI/CD & GitOps | Gitea 28.4.0 (HTTPS git + OCI registry + Actions, storage node) · act_runner 6.0.1 + Kaniko v1.24.0 · Trivy 0.69.3 + Cosign 3.1.5 (scan + sign) · Argo CD v3.6.2 (GitOps CD) |
 | Autoscaling | HPA (native) + VPA 1.8.1 + KEDA 2.21 |
@@ -203,6 +204,10 @@ Trivy gate in CI. On top of that:
 
 - **Runtime security** — Tetragon (eBPF) observes process/file/network events and can
   enforce (gated by pod selector) in-kernel.
+- **Workload sandboxing** — gVisor (runsc) is installed on every node and exposed as the
+  opt-in `gvisor` RuntimeClass; a pod sets `runtimeClassName: gvisor` to run inside a
+  userspace kernel (systrap, no nested KVM), defending against container escape. Walk
+  through it in `docs/exercises/gvisor-escape.md`.
 - **Continuous CIS benchmark** — trivy-operator keeps a `ClusterComplianceReport`
   (CIS 1.23) reconciled on a cron and exports pass/fail + per-control metrics to the
   `k8s-lab` dashboard.
