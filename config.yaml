@@ -21,12 +21,12 @@ dns:
   domain: "lab.internal"  # Base domain: grafana.lab.internal, keycloak.lab.internal, ...
 
 # Node-to-node SSH used to copy Vault init data from controlplane to the storage
-# node. Defaults target the Vagrant lab box. For non-lab use, set ssh_key_path
-# (preferred) or ssh_password instead of relying on the default Vagrant credential.
+# node. Defaults target the Incus lab: user "lab" with the key incus/cluster-up.sh
+# generates and installs as /etc/k8s-provisioner/ssh/id_ed25519 on the nodes.
 provisioning:
-  ssh_user: ""      # default: vagrant
-  ssh_password: ""  # env K8S_PROV_SSH_PASSWORD; default vagrant; prefer ssh_key_path. Never commit a real password.
-  ssh_key_path: ""  # path to a private key for key-based auth (preferred)
+  ssh_user: ""      # default: lab (must match user in incus/settings.yaml)
+  ssh_password: ""  # env K8S_PROV_SSH_PASSWORD; empty = key auth. Never commit a real password.
+  ssh_key_path: ""  # empty = /etc/k8s-provisioner/ssh/id_ed25519 (the lab key) when present
 
 cluster:
   name: "k8s-lab"
@@ -58,8 +58,8 @@ versions:
   prometheus: "v3.15.1"
   alertmanager: "v0.34.1"
   vpa: "0.15.0"          # Helm chart version (app 1.8.1)
-  coredns: "1.15.0"       # Lab DNS on the storage node (read by vagrant/Vagrantfile)
-  etcd: "v3.7.3"          # DNS record store on the storage node (read by vagrant/Vagrantfile)
+  coredns: "1.15.0"       # Lab DNS on the storage node (read by incus/cluster-up.sh)
+  etcd: "v3.7.3"          # DNS record store on the storage node (read by incus/cluster-up.sh)
   external_dns: "v0.23.0"
   blackbox_exporter: "v0.29.1"   # TLS certificate expiry probes (lab dashboard)
   vault_kms: "1.4.0"             # vault-kubernetes-kms plugin for etcd encryption at rest (FalcoSuessgott)
@@ -75,7 +75,7 @@ versions:
   resource_dashboard: "982c301aaeb251c07c75476922c80a8090b05e35"  # workload resources dashboard + rules: upstream commit (no release tags)
 
 network:
-  interface: "eth1"
+  interface: "enp5s0"   # NIC name inside the Incus VMs (single NIC on the lab bridge)
   # controlplane_ip is derived from the controlplane node in `nodes:` (single
   # source of truth). Set it here only to override that derived value.
   metallb_range: "192.168.56.200-192.168.56.250"
@@ -102,7 +102,7 @@ backup:
     schedule: "0 3 * * *"     # cron: daily at 03:00
     ttl: "168h0m0s"           # keep each backup 7 days
 
-# Node definitions - IPs should match vagrant/settings.yaml
+# Node definitions - names/IPs must match incus/settings.yaml
 nodes:
   - name: "storage"
     ip: "192.168.56.20"

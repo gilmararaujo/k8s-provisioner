@@ -10,7 +10,7 @@ https://192.168.56.20:8200/ui
 
 Access token:
 ```bash
-vagrant ssh storage -c 'sudo cat /etc/vault.d/vault-init.json'
+incus exec storage -- cat /etc/vault.d/vault-init.json
 ```
 
 ---
@@ -80,7 +80,7 @@ Pod starts
 ```bash
 # From your machine (with VAULT_TOKEN)
 export VAULT_ADDR=https://192.168.56.20:8200
-export VAULT_CACERT=vagrant/certs/k8s-lab-vault-ca.crt   # exported by vagrant up; or trust it system-wide (README "Host setup")
+export VAULT_CACERT=incus/certs/k8s-lab-vault-ca.crt   # exported by cluster-up.sh; or trust it system-wide (README "Host setup")
 export VAULT_TOKEN=<root_token>
 
 vault kv patch secret/k8s-provisioner/api-keys \

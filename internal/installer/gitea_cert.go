@@ -15,7 +15,7 @@ import (
 const giteaCertName = "gitea"
 
 // giteaPort is the HTTP(S) port Gitea listens on (kept in sync with
-// vagrant/scripts/storage-gitea.sh).
+// incus/scripts/storage-gitea.sh).
 const giteaPort = 3000
 
 // GiteaCert promotes the storage-node Gitea from plain HTTP to HTTPS using a

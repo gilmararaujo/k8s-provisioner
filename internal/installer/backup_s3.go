@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	seaweedAdminEnvRemote = "/etc/seaweedfs/s3-admin.env"      // written by vagrant/scripts/storage-seaweedfs.sh
+	seaweedAdminEnvRemote = "/etc/seaweedfs/s3-admin.env"      // written by incus/scripts/storage-seaweedfs.sh
 	backupS3VaultPath     = "k8s-provisioner/backup-s3"        // Vault KV secret/data/k8s-provisioner/backup-s3, shared by etcd-backup and Velero
 )
 

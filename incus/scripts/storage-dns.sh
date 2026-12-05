@@ -146,16 +146,23 @@ systemctl daemon-reload
 systemctl enable etcd coredns
 systemctl restart etcd coredns
 
-# Point the storage node's OWN resolver at CoreDNS (127.0.0.1) so lab.internal
-# names (gitea.$DOMAIN, vault.$DOMAIN, the nodes) resolve here too — not only on
-# the Mac (/etc/resolver) and in-cluster (cluster CoreDNS forwards lab.internal).
-# dhcpcd regenerates /etc/resolv.conf from the eth0 DHCP lease on every boot but
-# prepends /etc/resolv.conf.head first, so this is reboot-safe. CoreDNS's "."
-# block forwards all non-lab queries upstream, so internet DNS keeps working; the
-# original DHCP servers stay listed after 127.0.0.1 as a fallback.
-echo "nameserver 127.0.0.1" > /etc/resolv.conf.head
-dhcpcd -n eth0 >/dev/null 2>&1 || true   # rebind now so the change applies without a reboot
-grep -q "^nameserver 127.0.0.1" /etc/resolv.conf || sed -i '1i nameserver 127.0.0.1' /etc/resolv.conf
+# Point the storage node's OWN resolver at CoreDNS (127.0.0.1) so lab names
+# (gitea.$DOMAIN, vault.$DOMAIN, the nodes) resolve here too — not only on the
+# host (resolvectl, see README "Host setup") and in-cluster (cluster CoreDNS
+# forwards $DOMAIN). Reboot-safe whichever resolver the image uses:
+#  - systemd-resolved: a drop-in routes only ~$DOMAIN to CoreDNS; everything
+#    else keeps using the DHCP-provided DNS (the Incus bridge's dnsmasq).
+#  - plain resolv.conf: 127.0.0.1 first, the DHCP servers after it as fallback
+#    (CoreDNS's "." block forwards non-lab queries upstream anyway). dhcpcd
+#    prepends resolv.conf.head on every lease renewal.
+if systemctl is-active --quiet systemd-resolved; then
+  mkdir -p /etc/systemd/resolved.conf.d
+  printf '[Resolve]\nDNS=127.0.0.1\nDomains=~%s\n' "$DOMAIN" > /etc/systemd/resolved.conf.d/lab-dns.conf
+  systemctl restart systemd-resolved
+else
+  echo "nameserver 127.0.0.1" > /etc/resolv.conf.head
+  grep -q "^nameserver 127.0.0.1" /etc/resolv.conf || sed -i '1i nameserver 127.0.0.1' /etc/resolv.conf
+fi
 
 for _ in $(seq 1 15); do
   if dig +short @"${STORAGE_IP}" "storage.${DOMAIN}" 2>/dev/null | grep -q "${STORAGE_IP}"; then

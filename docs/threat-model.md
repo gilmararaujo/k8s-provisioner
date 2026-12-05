@@ -199,7 +199,7 @@ Prioritised by how much they move the needle for this lab.
 
 ## 6. Assumptions and out of scope
 
-- **Trusted:** the Vagrant/VirtualBox hypervisor and the host running it; the
+- **Trusted:** the Incus/QEMU-KVM hypervisor and the host running it; the
   `storage` node's local disk; the operator running `k8s-provisioner`.
 - **Out of scope:** physical security, the lab LAN itself, and organisation-level
   frameworks (PCI-DSS, SOC2, NIST 800-53) — those are not cluster-scoped.

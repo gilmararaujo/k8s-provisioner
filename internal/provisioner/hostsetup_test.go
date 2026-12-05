@@ -40,15 +40,3 @@ func TestFingerprint_MatchesSHA256OfDER(t *testing.T) {
 func TestFingerprint_InvalidInput(t *testing.T) {
 	assert.Equal(t, "(invalid PEM)", fingerprint("not a cert"))
 }
-
-func TestCommonName(t *testing.T) {
-	pemData, _ := selfSignedCA(t, "k8s-lab Vault CA")
-	assert.Equal(t, "k8s-lab Vault CA", commonName(pemData))
-	assert.Empty(t, commonName("not a cert"))
-}
-
-func TestMacOSRemoveCA_DeletesEveryCopyByHash(t *testing.T) {
-	cmd := macOSRemoveCA("k8s-lab Vault CA")
-	assert.Contains(t, cmd, `find-certificate -a -Z -c "k8s-lab Vault CA" /Library/Keychains/System.keychain`, "all copies, quoted name")
-	assert.Contains(t, cmd, "sudo security delete-certificate -Z {} /Library/Keychains/System.keychain")
-}

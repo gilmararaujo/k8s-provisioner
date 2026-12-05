@@ -1,26 +1,37 @@
 #!/bin/sh
 #
 # cluster-heal.sh — traz o lab de volta ao estado 100% saudável depois de
-# QUALQUER parada (halt, suspend ou aborted). Idempotente: se já estiver tudo
-# são, não mexe em nada; se algo caiu, converge para o estado funcional.
+# QUALQUER parada (incus stop, reboot do host, pause/freeze ou crash).
+# Idempotente: se já estiver tudo são, não mexe em nada; se algo caiu, converge
+# para o estado funcional.
 #
 # NÃO reprovisiona (isso é o cluster-up.sh). Só sobe + cura + verifica.
 #
-# Uso:  ./cluster-heal.sh      (rode a partir do diretório vagrant/)
+# Uso:  ./cluster-heal.sh      (de qualquer diretório)
 #
 set -u
+cd "$(dirname "$0")"
 
 say() { printf '\n== %s ==\n' "$1"; }
+cp_exec() { incus exec controlplane -- bash -lc "$1"; }
 
-# 1. VMs no ar. 'vagrant up' sobe o que estiver parado/aborted e é no-op para o
-#    que já roda. Não re-provisiona VMs já criadas (isso exigiria --provision).
-say "Subindo VMs (vagrant up)"
-vagrant up
+# 1. VMs no ar: 'incus start' nas paradas, 'incus resume' nas congeladas
+#    (pause). As que já rodam ficam como estão.
+say "Subindo VMs (incus start/resume)"
+for vm in $(yq -r '.vm[].name' settings.yaml); do
+	st=$(incus info "$vm" 2>/dev/null | awk '/^Status:/ {print $2}')
+	case "$st" in
+	RUNNING) echo "$vm: rodando" ;;
+	FROZEN) echo "$vm: congelada -> resume" && incus resume "$vm" ;;
+	"") echo "$vm: não existe (rode ./cluster-up.sh)" ;;
+	*) echo "$vm: $st -> start" && incus start "$vm" ;;
+	esac
+done
 
 # 2. Esperar o controlplane responder antes de falar com a API.
 say "Aguardando o controlplane"
 i=0
-until vagrant ssh controlplane -c "kubectl get --raw=/readyz" >/dev/null 2>&1; do
+until cp_exec "kubectl get --raw=/readyz" >/dev/null 2>&1; do
 	i=$((i + 1))
 	if [ "$i" -ge 30 ]; then
 		echo "controlplane não respondeu a tempo — seguindo mesmo assim"
@@ -32,17 +43,17 @@ done
 # 3. Vault: no boot ele sobe SELADO. O serviço de auto-unseal destrava; chamá-lo
 #    é idempotente (não faz nada se já destravado).
 say "Destravando o Vault (se selado)"
-vagrant ssh storage -c "sudo systemctl start vault-unseal.service" 2>/dev/null || true
+incus exec storage -- systemctl start vault-unseal.service 2>/dev/null || true
 
 # 4. Esperar todos os nodes Ready.
 say "Aguardando nodes Ready"
-vagrant ssh controlplane -c "kubectl wait --for=condition=Ready nodes --all --timeout=180s" 2>/dev/null || true
+cp_exec "kubectl wait --for=condition=Ready nodes --all --timeout=180s" 2>/dev/null || true
 
-# 5. Mesh: após um SUSPEND os sidecars do Istio ficam com o workload cert (24h)
-#    vencido e as UIs voltam com 'upstream connect error'. Checamos uma UI pelo
-#    gateway; só reiniciamos o mesh se estiver realmente fora (evita restart à toa
-#    num halt/aborted normal, onde os pods já subiram com cert novo).
-GW=$(vagrant ssh controlplane -c "kubectl -n istio-system get svc istio-ingressgateway -o jsonpath='{.status.loadBalancer.ingress[0].ip}'" 2>/dev/null | tr -d '\r')
+# 5. Mesh: após um PAUSE longo os sidecars do Istio ficam com o workload cert
+#    (24h) vencido e as UIs voltam com 'upstream connect error'. Checamos uma UI
+#    pelo gateway; só reiniciamos o mesh se estiver realmente fora (evita restart
+#    à toa num stop/start normal, onde os pods já subiram com cert novo).
+GW=$(cp_exec "kubectl -n istio-system get svc istio-ingressgateway -o jsonpath='{.status.loadBalancer.ingress[0].ip}'" 2>/dev/null | tr -d '\r')
 [ -z "$GW" ] && GW="192.168.56.200"
 
 check_ui() {
@@ -61,7 +72,7 @@ case "$CODE" in
 	;;
 *)
 	say "Mesh fora — reiniciando gateway + workloads do mesh"
-	vagrant ssh controlplane -c '
+	cp_exec '
 		kubectl -n istio-system rollout restart deploy/istio-ingressgateway deploy/kiali 2>/dev/null
 		for ns in default monitoring keycloak; do
 			kubectl -n "$ns" rollout restart deploy 2>/dev/null
@@ -79,7 +90,7 @@ esac
 
 # 6. Resumo rápido: nodes + qualquer pod que não esteja Running/Completed.
 say "Resumo"
-vagrant ssh controlplane -c "
+cp_exec "
 	kubectl get nodes
 	echo
 	echo 'Pods fora de Running/Completed (vazio = tudo são):'

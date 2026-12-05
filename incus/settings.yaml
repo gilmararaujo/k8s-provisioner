@@ -1,0 +1,57 @@
+# settings.yaml — lab VMs (Incus + QEMU/KVM), read by cluster-up.sh with yq.
+#
+# Every node is a full virtual machine (incus launch --vm), not a container:
+# kubeadm, CRI-O, Calico and Tetragon (eBPF) want their own kernel.
+
+# Incus image for every VM. The "cloud" variant ships cloud-init and the
+# incus-agent that `incus exec` / `incus file` rely on.
+image: "images:debian/13/cloud"
+
+# Incus storage pool for the root disks (`incus storage list`).
+storage_pool: "default"
+
+# Managed bridge created by cluster-up.sh. The host gets `gateway` on it, so the
+# lab network (nodes, MetalLB pool, lab DNS) is directly reachable from the host.
+# The DHCP range stays clear of the static node IPs and of network.metallb_range
+# in config.yaml (192.168.56.200-250).
+network:
+  name: "k8slab0"
+  gateway: "192.168.56.1/24"
+  dhcp_range: "192.168.56.100-192.168.56.149"
+
+# Lab user created on every node: node-to-node SSH (controlplane -> storage)
+# uses it with the key cluster-up.sh generates in incus/.ssh/. Must match
+# provisioning.ssh_user in config.yaml (empty there = "lab").
+user: "lab"
+
+# HashiCorp Vault release installed on the storage node.
+vault_version: "2.2.1"
+
+vm:
+# Storage VM (NFS, Vault, lab DNS, SeaweedFS, Gitea) - provisioned first
+- name: "storage"
+  ip: "192.168.56.20"
+  memory: "3072"   # MiB
+  cpus: "2"
+  disk: "40GiB"
+  role: "storage"
+# Kubernetes VMs
+- name: "controlplane"
+  ip: "192.168.56.10"
+  memory: "6144"
+  cpus: "4"
+  disk: "40GiB"
+  role: "controlplane"
+- name: "node01"
+  ip: "192.168.56.11"
+  # 6 GB fits the default stack; raise to 8192+ when karpor_ai runs Ollama locally (~2 GB model)
+  memory: "6144"
+  cpus: "2"
+  disk: "40GiB"
+  role: "worker"
+- name: "node02"
+  ip: "192.168.56.12"
+  memory: "4096"
+  cpus: "2"
+  disk: "40GiB"
+  role: "worker"

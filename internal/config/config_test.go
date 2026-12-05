@@ -51,7 +51,7 @@ func TestValidate_VaultEnabledWithoutResolvableAddress(t *testing.T) {
 
 func TestValidateSSHPassword(t *testing.T) {
 	assert.NoError(t, validateSSHPassword(""))
-	assert.NoError(t, validateSSHPassword("vagrant"))
+	assert.NoError(t, validateSSHPassword("lab"))
 	assert.NoError(t, validateSSHPassword("S3cr3t-Pass_word.123"))
 
 	assert.Error(t, validateSSHPassword("x'; touch /tmp/pwned; echo '"))
@@ -603,4 +603,24 @@ func TestValidate_EtcdEncryptionRequiresVault(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		assert.NotContains(t, err.Error(), "etcd_encryption")
 	}
+}
+
+func TestSSHUser_DefaultsToLabUser(t *testing.T) {
+	assert.Equal(t, "lab", (&Config{}).SSHUser())
+	assert.Equal(t, "ops", (&Config{Provisioning: ProvisioningConfig{SSHUser: "ops"}}).SSHUser())
+}
+
+func TestValidate_RejectsInvalidSSHUser(t *testing.T) {
+	cfg := &Config{
+		Cluster:      ClusterConfig{Name: "t", PodCIDR: "10.244.0.0/16", ServiceCIDR: "10.96.0.0/12"},
+		Versions:     VersionsConfig{Kubernetes: "1.32", CriO: "v1.32"},
+		Network:      NetworkConfig{Interface: "eth0", ControlPlaneIP: "192.168.56.10"},
+		Storage:      StorageConfig{NFSPath: "/exports"},
+		Nodes:        []NodeConfig{{Name: "cp", Role: "controlplane", IP: "192.168.56.10"}},
+		Provisioning: ProvisioningConfig{SSHUser: "lab; touch /tmp/pwned"},
+	}
+
+	err := cfg.Validate()
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "provisioning.ssh_user")
 }

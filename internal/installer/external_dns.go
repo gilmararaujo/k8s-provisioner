@@ -12,7 +12,7 @@ import (
 const (
 	externalDNSNamespace = "external-dns"
 	// externalDNSEtcdSecret holds the etcd CA plus the client cert/key that
-	// vagrant/scripts/storage-dns.sh issues for ExternalDNS.
+	// incus/scripts/storage-dns.sh issues for ExternalDNS.
 	externalDNSEtcdSecret = "external-dns-etcd"
 	etcdTLSDirRemote      = "/etc/etcd/tls"
 )
@@ -59,7 +59,7 @@ func (e *ExternalDNS) createEtcdSecret() error {
 			return fmt.Errorf("fetch %s from the storage node: %w", name, err)
 		}
 		if !strings.Contains(out, "-----BEGIN ") {
-			return fmt.Errorf("%s from the storage node is not PEM (was vagrant/scripts/storage-dns.sh run?)", name)
+			return fmt.Errorf("%s from the storage node is not PEM (was incus/scripts/storage-dns.sh run?)", name)
 		}
 		data[key] = strings.TrimSpace(out) + "\n"
 	}
@@ -245,7 +245,7 @@ func (e *ExternalDNS) printAccessInfo() {
 	fmt.Println("   ExternalDNS installed!")
 	fmt.Println(strings.Repeat("=", 50))
 	fmt.Printf("\nEvery Istio Gateway host under %s is published to the lab DNS at %s:53.\n", domain, e.config.StorageIP())
-	fmt.Printf("Point your host at it once (macOS):\n")
-	fmt.Printf("  sudo mkdir -p /etc/resolver && echo 'nameserver %s' | sudo tee /etc/resolver/%s\n", e.config.StorageIP(), domain)
+	fmt.Printf("Point your host at it once (k8slab0 = the lab's Incus bridge):\n")
+	fmt.Printf("  sudo resolvectl dns k8slab0 %s && sudo resolvectl domain k8slab0 '~%s'\n", e.config.StorageIP(), domain)
 	fmt.Printf("\nCheck: dig @%s %s +short\n", e.config.StorageIP(), e.config.Host("grafana"))
 }

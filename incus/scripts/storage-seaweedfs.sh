@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SeaweedFS S3 on the storage node: an S3-compatible object store that lives
 # OUTSIDE the cluster (like Vault, NFS and CoreDNS), so backups survive a
-# `vagrant destroy` of the cluster. It is the single backup substrate for both
+# rebuild of the cluster nodes (incus delete). It is the single backup substrate for both
 # the etcd snapshots (bucket "etcd-backups") and Velero (bucket "velero").
 #
 # Why SeaweedFS and not MinIO: MinIO stopped distributing its community binary
