@@ -17,9 +17,9 @@ Grafana is exposed via Istio Ingress Gateway.
 ### Via Istio Ingress (recommended)
 
 ```bash
-# Resolved by the lab DNS on the storage node (README "Lab DNS"); one-time on macOS:
-#   echo "nameserver 192.168.56.20" | sudo tee /etc/resolver/lab.internal
-open https://grafana.lab.internal
+# Resolved by the lab DNS on the storage node (README "Lab DNS"); one-time on the host:
+#   sudo resolvectl dns k8slab0 192.168.56.20 && sudo resolvectl domain k8slab0 '~lab.internal'
+xdg-open https://grafana.lab.internal
 ```
 
 ### Via Port Forward (alternative)
@@ -39,8 +39,8 @@ To retrieve the password:
 ```bash
 # With the Vault CLI (on the host machine)
 export VAULT_ADDR=https://192.168.56.20:8200
-export VAULT_CACERT=vagrant/certs/k8s-lab-vault-ca.crt   # exported by vagrant up; or trust it system-wide (README "Host setup")
-export VAULT_TOKEN=$(vagrant ssh storage -c 'sudo cat /etc/vault.d/vault-init.json' | jq -r .root_token)
+export VAULT_CACERT=incus/certs/k8s-lab-vault-ca.crt   # exported by cluster-up.sh; or trust it system-wide (README "Host setup")
+export VAULT_TOKEN=$(incus exec storage -- cat /etc/vault.d/vault-init.json | jq -r .root_token)
 vault kv get -field=password secret/k8s-provisioner/grafana/admin
 
 # Or directly with the project CLI

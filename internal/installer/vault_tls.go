@@ -15,7 +15,7 @@ import (
 )
 
 // vaultCAFileRemote is the Vault CA generated on the storage node by the
-// Vagrant provisioning (see vagrant/Vagrantfile), next to Vault's server cert.
+// storage-node provisioning (see incus/scripts/storage-vault.sh), next to Vault's server cert.
 const vaultCAFileRemote = "/etc/vault.d/tls/ca.crt"
 
 // vaultRequestTimeout bounds every Vault HTTP call so a hung Vault on a

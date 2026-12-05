@@ -4,7 +4,7 @@
 
 # k8s-provisioner
 
-Kubernetes cluster provisioner written in Go for lab environments. Supports macOS, Linux and Windows.
+Kubernetes cluster provisioner written in Go for lab environments. The lab runs as QEMU/KVM virtual machines managed by Incus on a Linux host; the CLI also builds for macOS and Windows.
 
 ## Stack
 
@@ -38,29 +38,25 @@ Kubernetes cluster provisioner written in Go for lab environments. Supports macO
 
 ## Prerequisites
 
+The lab runs as four **QEMU/KVM virtual machines managed by [Incus](https://linuxcontainers.org/incus/)**
+on a **Linux host** with hardware virtualization (`/dev/kvm`). The built binaries still run on
+macOS and Windows for the host-side commands (`vault`, `user`), but the VMs need a Linux/KVM host.
+
 | Tool | Version | Installation |
 |------|---------|--------------|
-| VirtualBox | 7.0+ | [Download](https://www.virtualbox.org/wiki/Downloads) |
-| Vagrant | 2.4+ | [Download](https://developer.hashicorp.com/vagrant/downloads) |
+| Incus | 6.0+ (LTS) | [Install](https://linuxcontainers.org/incus/docs/main/installing/) — QEMU/KVM comes with it |
+| yq | 4.x (mikefarah) | [Install](https://github.com/mikefarah/yq#install) — `cluster-up.sh` reads `settings.yaml`/`config.yaml` with it |
 | kubectl | 1.37+ | [Install Guide](https://kubernetes.io/docs/tasks/tools/) |
-| Go | 1.27+ | [Download](https://go.dev/dl/) (`vagrant up` builds the binary from source) |
-
-### macOS (Homebrew)
-
-```bash
-brew install --cask virtualbox vagrant
-brew install kubectl go
-```
+| Go | 1.27+ | [Download](https://go.dev/dl/) (`cluster-up.sh` builds the binary from source) |
+| make, ssh-keygen, tar | any | distro packages |
 
 ### Ubuntu/Debian
 
 ```bash
-# VirtualBox
-sudo apt install virtualbox
-
-# Vagrant
-wget https://releases.hashicorp.com/vagrant/2.4.3/vagrant_2.4.3-1_amd64.deb
-sudo dpkg -i vagrant_2.4.3-1_amd64.deb
+# Incus (Debian 13 / Ubuntu 24.04+ ship it; on older releases use the Zabbly repository)
+sudo apt install incus qemu-system-x86 yq make openssh-client
+sudo adduser "$USER" incus-admin && newgrp incus-admin
+incus admin init --minimal          # default storage pool "default" (used by settings.yaml)
 
 # kubectl
 curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
@@ -70,21 +66,19 @@ sudo install kubectl /usr/local/bin/
 sudo snap install go --classic
 ```
 
-### Windows
+> Debian/Ubuntu's `yq` package may be the Python jq wrapper rather than mikefarah's;
+> both work with the scripts.
 
-Use [Chocolatey](https://chocolatey.org/):
-
-```powershell
-choco install virtualbox vagrant kubernetes-cli golang
-```
+Check that KVM is usable before the first run: `ls -l /dev/kvm` and
+`incus info | grep -A3 instance_types` (must list `virtual-machine`).
 
 ## Architecture
 
-### Cluster topology (Vagrant / VirtualBox)
+### Cluster topology (Incus / QEMU-KVM)
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────┐
-│                              192.168.56.0/24                                 │
+│                    192.168.56.0/24 — Incus bridge k8slab0                    │
 │                                                                              │
 │  ┌──────────────────┐                  ┌──────────────────────────────────┐ │
 │  │    Storage       │── NFS mount ────►│            ControlPlane          │ │
@@ -222,8 +216,7 @@ k8s-provisioner/
 │   ├── provision.go           # provision common|controlplane|worker|workloads|all
 │   ├── status.go              # Cluster status
 │   ├── user.go                # User management (X.509 + RBAC)
-│   ├── vault.go               # Vault token / status / get / set / unseal
-│   └── vbox.go                # VirtualBox promiscuous mode
+│   └── vault.go               # Vault token / status / get / set / unseal
 ├── internal/
 │   ├── config/                # config.yaml parser + validation
 │   ├── executor/              # Shell executor (+ dry-run null object)
@@ -252,10 +245,13 @@ k8s-provisioner/
 │   ├── user/                  # User mgmt split: cert/rbac/kubeconfig/store
 │   │   └── user.go  csr.go  kubeconfig.go  rbac.go  store.go
 │   └── version/               # Build-time version injection
-├── vagrant/
-│   ├── Vagrantfile            # Builds the linux binary, boots 4 VMs, runs provision
-│   ├── scripts/storage-dns.sh # Lab DNS on the storage node (etcd + CoreDNS, mTLS)
-│   └── settings.yaml          # VM definitions (CPU/RAM/IP per node)
+├── incus/
+│   ├── cluster-up.sh          # Builds the linux binary, creates bridge + 4 VMs, provisions them
+│   ├── cluster-heal.sh        # Brings a stopped/paused lab back to healthy (no re-provisioning)
+│   ├── clean.sh               # Deletes the VMs, profile and bridge
+│   ├── scripts/               # Run inside the VMs via `incus exec` (base, NFS, Vault,
+│   │                          #   lab DNS, SeaweedFS, Gitea, node provisioning, ...)
+│   └── settings.yaml          # Image, bridge, VM definitions (CPU/RAM/disk/IP per node)
 ├── examples/                  # Sample apps & guides
 │   ├── otel-demo-app/         # Go app with full trace → log correlation
 │   ├── hello-app.yaml  podinfo-app.yaml  nfs-pv-pvc.yaml  vault-secret-app.yaml
@@ -296,28 +292,29 @@ make build-windows-amd64
 ### 2. Create the cluster
 
 ```bash
-cd vagrant
-vagrant up
+./incus/cluster-up.sh
 ```
 
-### 3. Enable promiscuous mode (required for MetalLB)
+The script creates the `k8slab0` bridge (`192.168.56.1/24`, NAT to the internet), a `k8s-lab`
+profile and four VMs (`incus launch images:debian/13/cloud --vm`), then provisions the
+storage node first and the three Kubernetes nodes in parallel (per-node logs in
+`incus/logs/`). It is idempotent: re-running it starts stopped VMs and skips nodes that
+already finished. MetalLB works out of the box — the host sits on the same Linux bridge as
+the VMs, so no promiscuous-mode tweak is needed.
+
+### 3. Get a shell on a node
 
 ```bash
-# Using the CLI tool (macOS)
-./build/k8s-provisioner-darwin-arm64 vbox promisc
-
-# Windows
-.\build\k8s-provisioner-windows-amd64.exe vbox promisc
-
-# Linux
-./build/k8s-provisioner-linux-amd64 vbox promisc
+incus list                          # VMs, state and IPs
+incus shell controlplane            # root shell (kubectl is configured)
+incus exec storage -- systemctl status vault
 ```
 
 ### 4. Access the cluster
 
 ```bash
 # Copy the admin kubeconfig (it already points at https://192.168.56.10:6443)
-vagrant ssh controlplane -c 'sudo cat /etc/kubernetes/admin.conf' > ~/.kube/config-lab
+incus exec controlplane -- cat /etc/kubernetes/admin.conf > ~/.kube/config-lab
 
 # Use the config
 export KUBECONFIG=~/.kube/config-lab
@@ -326,95 +323,62 @@ kubectl get nodes
 
 ### 5. Host setup (DNS + trust the lab CAs)
 
-Three one-time steps on **your machine** make every lab URL open over HTTPS without warnings:
+Two one-time steps on **your machine** make every lab URL open over HTTPS without warnings:
 
 1. **Resolve the lab domain** (`lab.internal`) through the DNS server on the storage node
    (`192.168.56.20`). ExternalDNS publishes every Istio Gateway host there, so there are
    no `/etc/hosts` edits.
 2. **Trust two CAs**: the **lab CA** (cert-manager; signs Grafana, Keycloak, Kiali, …) and
    the **Vault CA** (storage node; signs `vault.lab.internal:8200`).
-3. **macOS only:** allow apps other than Safari to reach the lab network.
 
-When `vagrant up` finishes it exports both CAs to **`vagrant/certs/`** (gitignored) and
-prints these exact commands with the CA fingerprints. Run them from the `vagrant/`
-directory (the certificate paths are relative), **one command per line**. Each CA is
-removed before it is trusted, so the same commands also replace the CAs of a previous lab:
-
-**macOS**
+When `cluster-up.sh` finishes it exports both CAs to **`incus/certs/`** (gitignored); the
+workloads step prints these exact commands with the CA fingerprints. Run them from the
+`incus/` directory (the certificate paths are relative), **one command per line**
+(`k8slab0` = the lab's Incus bridge, `network.name` in `incus/settings.yaml`):
 
 ```bash
-sudo mkdir -p /etc/resolver && echo "nameserver 192.168.56.20" | sudo tee /etc/resolver/lab.internal
-security find-certificate -a -Z -c "k8s-lab-ca" /Library/Keychains/System.keychain | awk '/^SHA-1/{print $NF}' | xargs -I{} sudo security delete-certificate -Z {} /Library/Keychains/System.keychain
-sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain certs/k8s-lab-ca.crt
-security find-certificate -a -Z -c "k8s-lab Vault CA" /Library/Keychains/System.keychain | awk '/^SHA-1/{print $NF}' | xargs -I{} sudo security delete-certificate -Z {} /Library/Keychains/System.keychain
-sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain certs/k8s-lab-vault-ca.crt
-```
-
-`add-trusted-cert` alone does not replace a CA with the same name, it adds another copy.
-Browsers cope, but Go clients such as kubelogin may pick a stale copy and fail with
-`x509: ECDSA verification failure`.
-
-Then open **System Settings → Privacy & Security → Local Network** and enable your browser
-(Brave, Chrome, Firefox, …), terminal and IDE. Without it they fail with
-`ERR_ADDRESS_UNREACHABLE` / `no route to host`, even though Safari works (Apple apps
-are exempt). Fully quit (Cmd+Q) and reopen the browser.
-
-**Linux** (Debian/Ubuntu with systemd-resolved; `vboxnet0` = the VirtualBox host-only interface)
-
-```bash
-sudo resolvectl dns vboxnet0 192.168.56.20 && sudo resolvectl domain vboxnet0 '~lab.internal'
+sudo resolvectl dns k8slab0 192.168.56.20 && sudo resolvectl domain k8slab0 '~lab.internal'
 sudo cp certs/*.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates
 ```
 
-`resolvectl` settings last until the interface goes down; to persist them use a
-NetworkManager/netplan DNS setting for the host-only interface. On Fedora/RHEL copy the
-certificates to `/etc/pki/ca-trust/source/anchors/` and run `sudo update-ca-trust`.
-
-**Windows** (admin PowerShell)
-
-```powershell
-Add-DnsClientNrptRule -Namespace ".lab.internal" -NameServers "192.168.56.20"
-certutil -delstore Root "k8s-lab-ca"; certutil -addstore -f Root certs\k8s-lab-ca.crt
-certutil -delstore Root "k8s-lab Vault CA"; certutil -addstore -f Root certs\k8s-lab-vault-ca.crt
-```
+`resolvectl` settings last until the bridge goes down (host reboot, `incus network`
+restart): re-run the first line then, or persist it with a small systemd unit/NetworkManager
+dispatcher hook. On Fedora/RHEL copy the certificates to
+`/etc/pki/ca-trust/source/anchors/` and run `sudo update-ca-trust`.
 
 **Check it:**
 
 ```bash
-dscacheutil -q host -a name grafana.lab.internal   # macOS → ip_address: 192.168.56.200
-getent hosts grafana.lab.internal                  # Linux
-Resolve-DnsName grafana.lab.internal               # Windows
-openssl x509 -in certs/k8s-lab-ca.crt -noout -fingerprint -sha256   # compare with the vagrant up output
+resolvectl query grafana.lab.internal          # → 192.168.56.200
+getent hosts grafana.lab.internal
+openssl x509 -in certs/k8s-lab-ca.crt -noout -fingerprint -sha256   # compare with the cluster-up.sh output
 ```
 
-> **Firefox** keeps its own certificate store: either import the `.crt` files under
-> *Settings → Privacy & Security → Certificates → View Certificates → Authorities*, or set
-> `security.enterprise_roots.enabled = true` in `about:config` (macOS/Windows) to use the
-> system store.
+> **Firefox** and **Chromium** keep their own certificate store (NSS): either import the
+> `.crt` files under *Settings → Privacy & Security → Certificates → View Certificates →
+> Authorities*, or set `security.enterprise_roots.enabled = true` in Firefox's
+> `about:config`.
 >
 > **Why trusting the CA is required, not optional:** Keycloak and Grafana send HSTS, so
-> Chromium browsers (Brave, Chrome, Edge) refuse to "proceed anyway" on an untrusted
-> certificate. Safari still lets you click through, which hides the problem.
+> browsers refuse to "proceed anyway" on an untrusted certificate.
 
 #### After recreating the lab
 
-`vagrant destroy` + `vagrant up` generates **new** CAs and a new cluster CA, so everything
+`./clean.sh` + `./cluster-up.sh` generates **new** CAs and a new cluster CA, so everything
 that trusted the old ones stops working until you:
 
-1. **Re-run the host setup commands** printed by `vagrant up` (above): they remove the old
-   lab and Vault CAs and trust the new files in `vagrant/certs/`. On Linux, also drop
-   certificates of a lab that is gone with
-   `sudo rm /usr/local/share/ca-certificates/k8s-lab-*.crt && sudo update-ca-certificates --fresh`
-   before copying the new ones.
+1. **Re-run the host setup commands** (above) with the new files in `incus/certs/`, after
+   dropping the certificates of the lab that is gone:
+   `sudo rm /usr/local/share/ca-certificates/k8s-lab-*.crt && sudo update-ca-certificates --fresh`.
 2. **Fetch the kubeconfigs again**: both embed CAs. The admin one (step 4) holds the old
    cluster CA, and the OIDC one (step 7) holds the old lab CA in `--certificate-authority-data`,
    so kubelogin fails with `x509: certificate signed by unknown authority` even when the
    system trusts the new CA.
 
 ```bash
-vagrant ssh controlplane -c 'sudo cat /etc/kubernetes/admin.conf' > ~/.kube/config-lab
-vagrant ssh controlplane -c \
-  'sudo k8s-provisioner vault get k8s-provisioner/kubeconfig-oidc config -c /etc/k8s-provisioner/config.yaml' \
+incus exec controlplane -- cat /etc/kubernetes/admin.conf > ~/.kube/config-lab
+incus exec controlplane -- \
+  k8s-provisioner vault get k8s-provisioner/kubeconfig-oidc config -c /etc/k8s-provisioner/config.yaml \
   > ~/.kube/config-oidc
 ```
 
@@ -436,17 +400,16 @@ The cluster's API server trusts Keycloak as an OIDC provider. Group → role map
 
 ```bash
 # Install the kubelogin plugin (one-time)
-brew install int128/kubelogin/kubelogin          # macOS
-kubectl krew install oidc-login                   # or via krew
+kubectl krew install oidc-login
 
-# Fetch the prepared OIDC kubeconfig from Vault (run from the vagrant/ directory)
-vagrant ssh controlplane -c \
-  'sudo k8s-provisioner vault get k8s-provisioner/kubeconfig-oidc config -c /etc/k8s-provisioner/config.yaml' \
+# Fetch the prepared OIDC kubeconfig from Vault
+incus exec controlplane -- \
+  k8s-provisioner vault get k8s-provisioner/kubeconfig-oidc config -c /etc/k8s-provisioner/config.yaml \
   > ~/.kube/config-oidc
 
 # Look up the test-user password (group k8s-admins → cluster-admin)
-vagrant ssh controlplane -c \
-  'sudo k8s-provisioner vault get k8s-provisioner/keycloak/users/k8sadmin password -c /etc/k8s-provisioner/config.yaml'
+incus exec controlplane -- \
+  k8s-provisioner vault get k8s-provisioner/keycloak/users/k8sadmin password -c /etc/k8s-provisioner/config.yaml
 
 # Use it — a browser opens for Keycloak login (user: k8sadmin)
 KUBECONFIG=~/.kube/config-oidc kubectl get nodes
@@ -490,7 +453,7 @@ machine credential:
 3. The user password is in Vault:
 
 ```bash
-./build/k8s-provisioner-darwin-arm64 vault get k8s-provisioner/keycloak/users/k8sadmin password
+./build/k8s-provisioner-linux-amd64 vault get k8s-provisioner/keycloak/users/k8sadmin password
 ```
 
 Each app also keeps a **local admin as a break-glass account** (if Keycloak is
@@ -498,9 +461,9 @@ down), with its password mirrored in Vault:
 
 ```bash
 # Argo CD local admin (user: admin)
-./build/k8s-provisioner-darwin-arm64 vault get k8s-provisioner/argocd/admin password
+./build/k8s-provisioner-linux-amd64 vault get k8s-provisioner/argocd/admin password
 # Gitea local admin (user: labadmin)
-./build/k8s-provisioner-darwin-arm64 vault get k8s-provisioner/gitea admin_password
+./build/k8s-provisioner-linux-amd64 vault get k8s-provisioner/gitea admin_password
 ```
 
 The OIDC client secrets live at `k8s-provisioner/keycloak/clients/{argocd,gitea}`
@@ -521,12 +484,13 @@ k8s-provisioner provision worker          # Join as worker
 k8s-provisioner provision all             # Full provisioning (auto-detect role)
 ```
 
-### VirtualBox Management (runs on host)
+### Lab VMs (runs on host, Incus CLI)
 
 ```bash
-k8s-provisioner vbox promisc    # Enable promiscuous mode on all VMs
-k8s-provisioner vbox status     # Show promiscuous mode status
-k8s-provisioner vbox list       # List all VirtualBox VMs
+incus list                        # VMs, state, IPs
+incus stop --all / incus start <vm>
+incus shell <vm>                  # root shell
+./incus/cluster-heal.sh           # bring the lab back after a stop/pause/host reboot
 ```
 
 ### Vault Management (runs on host)
@@ -542,12 +506,8 @@ k8s-provisioner vault unseal              # Unseal Vault after a storage node re
 Example:
 ```bash
 export VAULT_TOKEN=hvs.xxxx
-./build/k8s-provisioner-darwin-arm64 vault get k8s-provisioner/grafana/admin
+./build/k8s-provisioner-linux-amd64 vault get k8s-provisioner/grafana/admin
 ```
-
-**Why promiscuous mode?**
-
-MetalLB uses Layer 2 mode (ARP) to announce LoadBalancer IPs. VirtualBox by default blocks ARP traffic between VMs and the host. Enabling promiscuous mode allows the host to receive ARP responses from MetalLB, making LoadBalancer IPs accessible from the host machine.
 
 ### User Management (runs on host)
 
@@ -629,7 +589,7 @@ versions:
   istio: "1.31.3"
 
 network:
-  interface: "eth1"
+  interface: "enp5s0"
   controlplane_ip: "192.168.56.10"
   metallb_range: "192.168.56.200-192.168.56.250"
 
@@ -691,34 +651,51 @@ ollama:
 
 Secret fields can be supplied through environment variables instead of `config.yaml`: `K8S_PROV_VAULT_TOKEN`, `K8S_PROV_SSH_PASSWORD`, `KARPOR_AUTH_TOKEN` and `OLLAMA_API_KEY`.
 
-### vagrant/settings.yaml
+Node-to-node SSH (controlplane → storage: Vault init data, CA files, S3/Gitea credentials)
+uses the `lab` user and an ed25519 key that `cluster-up.sh` generates once in
+`incus/.ssh/` (gitignored) and installs on the nodes — no shared password.
+`provisioning.ssh_user` / `ssh_key_path` / `ssh_password` override it for other environments.
+
+### incus/settings.yaml
 
 ```yaml
-box_name: "bento/debian-13"
+image: "images:debian/13/cloud"   # Incus image (cloud variant: cloud-init + incus-agent)
+storage_pool: "default"           # pool for the root disks
+network:
+  name: "k8slab0"                 # managed bridge, created by cluster-up.sh
+  gateway: "192.168.56.1/24"      # host address on the bridge (NAT to the internet)
+  dhcp_range: "192.168.56.100-192.168.56.149"
+user: "lab"                       # node-to-node SSH user (= provisioning.ssh_user)
+vault_version: "2.2.1"
 vm:
-# Storage VM (NFS Server + Vault) - must be created first
-- name: "storage"
-  ip: "192.168.56.20"
-  memory: "2048"    # 2GB: NFS server + HashiCorp Vault
-  cpus: "1"
+- name: "storage"                 # NFS, Vault, lab DNS, SeaweedFS, Gitea - provisioned first
+  ip: "192.168.56.20"             # static DHCP lease on the bridge
+  memory: "3072"                  # MiB
+  cpus: "2"
+  disk: "40GiB"
   role: "storage"
-# Kubernetes VMs
 - name: "controlplane"
   ip: "192.168.56.10"
-  memory: "6144"    # Extra for monitoring stack
+  memory: "6144"
   cpus: "4"
+  disk: "40GiB"
   role: "controlplane"
 - name: "node01"
   ip: "192.168.56.11"
-  memory: "8192"    # Extra for AI workloads (Ollama, if enabled)
+  memory: "6144"                  # 8192+ for Ollama (Karpor AI)
   cpus: "2"
+  disk: "40GiB"
   role: "worker"
 - name: "node02"
   ip: "192.168.56.12"
   memory: "4096"
   cpus: "2"
+  disk: "40GiB"
   role: "worker"
 ```
+
+Names and IPs must match `nodes:` in `config.yaml`. CPU/RAM changes apply to existing VMs
+with `incus config set <vm> limits.cpu=… limits.memory=…` (restart the VM).
 
 ## Lab DNS (CoreDNS + etcd + ExternalDNS)
 
@@ -732,14 +709,14 @@ Istio Gateway (hosts: grafana.lab.internal)
 ExternalDNS (in-cluster) ──mTLS──► etcd :2379 (storage) ──► CoreDNS :53 (storage)
                                     /skydns/internal/lab/...        │
                                                                     ▼
-                          host (/etc/resolver) · nodes (resolv.conf) · pods (CoreDNS stub zone)
+                          host (resolvectl)   · nodes (resolv.conf) · pods (CoreDNS stub zone)
 ```
 
 - **CoreDNS** (`/etc/coredns/Corefile`) serves `lab.internal`: static records for the
   nodes (`storage`, `controlplane`, `node01`, …, plus `vault`) and every record ExternalDNS
   writes to etcd; everything else is forwarded to public resolvers.
 - **etcd** only accepts clients with a certificate from its own CA (`/etc/etcd/tls`, created
-  by `vagrant/scripts/storage-dns.sh`); the provisioner copies the ExternalDNS client cert
+  by `incus/scripts/storage-dns.sh`); the provisioner copies the ExternalDNS client cert
   into the `external-dns-etcd` Secret over SSH.
 - **ExternalDNS** (`components.external_dns`) watches Istio Gateways and LoadBalancer
   Services and publishes their hosts with `policy=sync`: deleting a Gateway removes its record.
@@ -783,7 +760,7 @@ spec:
 Within ~30s `https://myapp.lab.internal` resolves everywhere. For a LoadBalancer Service,
 annotate it with `external-dns.kubernetes.io/hostname: myapp.lab.internal`.
 
-**Changing the domain** — set `dns.domain` in `config.yaml` before `vagrant up` (it ends up
+**Changing the domain** — set `dns.domain` in `config.yaml` before `cluster-up.sh` (it ends up
 in the TLS certificates, the Keycloak issuer and the Vault certificate, so an existing lab
 must be recreated) and use the new name in the host resolver rule.
 
@@ -794,11 +771,11 @@ then:
 ```bash
 dig @192.168.56.20 grafana.lab.internal +short           # ask the lab DNS directly
 kubectl -n external-dns logs deploy/external-dns          # "Add/set key /skydns/..." per record
-vagrant ssh storage -c 'systemctl status etcd coredns --no-pager'
-vagrant ssh storage -c 'sudo journalctl -u coredns -n 20 --no-pager'
-vagrant ssh storage -c 'sudo etcdctl --endpoints=https://127.0.0.1:2379 \
+incus exec storage -- systemctl status etcd coredns --no-pager
+incus exec storage -- journalctl -u coredns -n 20 --no-pager
+incus exec storage -- etcdctl --endpoints=https://127.0.0.1:2379 \
   --cacert=/etc/etcd/tls/ca.crt --cert=/etc/etcd/tls/external-dns.crt \
-  --key=/etc/etcd/tls/external-dns.key get /skydns --prefix --keys-only'
+  --key=/etc/etcd/tls/external-dns.key get /skydns --prefix --keys-only
 ```
 
 ## HashiCorp Vault
@@ -818,22 +795,22 @@ The init data is saved in two places during `provision all`:
 
 | Location | Path | Access |
 |----------|------|--------|
-| Storage node | `/etc/vault.d/vault-init.json` | `vagrant ssh storage` |
-| Controlplane (backup) | `/etc/k8s-provisioner/vault-init.json` | `vagrant ssh controlplane` |
+| Storage node | `/etc/vault.d/vault-init.json` | `incus shell storage` |
+| Controlplane (backup) | `/etc/k8s-provisioner/vault-init.json` | `incus shell controlplane` |
 
 **Option 1 — from the storage node (primary):**
 ```bash
-vagrant ssh storage -c 'sudo cat /etc/vault.d/vault-init.json' | jq .
+incus exec storage -- cat /etc/vault.d/vault-init.json | jq .
 ```
 
 **Option 2 — from the controlplane (backup):**
 ```bash
-vagrant ssh controlplane -c 'sudo cat /etc/k8s-provisioner/vault-init.json' | jq .
+incus exec controlplane -- cat /etc/k8s-provisioner/vault-init.json | jq .
 ```
 
 **Option 3 — root token only, with the project CLI:**
 ```bash
-vagrant ssh controlplane -c 'sudo k8s-provisioner vault token'
+incus exec controlplane -- k8s-provisioner vault token
 ```
 
 The returned JSON contains:
@@ -848,10 +825,10 @@ Use the `root_token` to access the UI or authenticate the CLI.
 
 ### Trusting the Vault CA
 
-Vault's CA is generated on the storage node on the first `vagrant up`
+Vault's CA is generated on the storage node on the first `cluster-up.sh`
 (`/etc/vault.d/tls/ca.crt`) and kept across re-provisioning. It is separate from the
 cluster's lab CA because Vault starts before the cluster (and cert-manager) exists.
-`vagrant up` exports it as `vagrant/certs/k8s-lab-vault-ca.crt`; trust it together with
+`cluster-up.sh` exports it as `incus/certs/k8s-lab-vault-ca.crt`; trust it together with
 the lab CA in [Quick Start step 5](#5-host-setup-dns--trust-the-lab-cas).
 
 If you prefer not to trust it system-wide, point the CLIs at the file instead:
@@ -878,18 +855,18 @@ Log in with the `root_token` obtained above.
 
 ```bash
 # With the project CLI
-./build/k8s-provisioner-darwin-arm64 vault get k8s-provisioner/grafana/admin password
+./build/k8s-provisioner-linux-amd64 vault get k8s-provisioner/grafana/admin password
 
 # With the Vault CLI
 export VAULT_ADDR=https://192.168.56.20:8200   # needs the Vault CA trusted, or VAULT_CACERT
-export VAULT_TOKEN=$(vagrant ssh storage -c 'sudo cat /etc/vault.d/vault-init.json' | jq -r .root_token)
+export VAULT_TOKEN=$(incus exec storage -- cat /etc/vault.d/vault-init.json | jq -r .root_token)
 vault kv get -field=password secret/k8s-provisioner/grafana/admin
 ```
 
 ### Checking status
 
 ```bash
-./build/k8s-provisioner-darwin-arm64 vault status
+./build/k8s-provisioner-linux-amd64 vault status
 ```
 
 ### Vault CLI operations
@@ -898,7 +875,7 @@ Set the environment variables before using the Vault CLI:
 
 ```bash
 export VAULT_ADDR=https://192.168.56.20:8200   # needs the Vault CA trusted, or VAULT_CACERT
-export VAULT_TOKEN=$(vagrant ssh storage -c 'sudo cat /etc/vault.d/vault-init.json' | jq -r .root_token)
+export VAULT_TOKEN=$(incus exec storage -- cat /etc/vault.d/vault-init.json | jq -r .root_token)
 ```
 
 #### Listing and reading secrets
@@ -1439,7 +1416,7 @@ kubectl port-forward -n monitoring svc/alertmanager 9093:9093
 
 With Vault enabled, store the full `alertmanager.yaml` config:
 ```bash
-export VAULT_TOKEN=$(vagrant ssh storage -c 'sudo cat /etc/vault.d/vault-init.json' | jq -r .root_token)
+export VAULT_TOKEN=$(incus exec storage -- cat /etc/vault.d/vault-init.json | jq -r .root_token)
 vault kv patch secret/k8s-provisioner/api-keys alertmanager_config=@alertmanager.yaml
 ```
 
@@ -2369,7 +2346,7 @@ The init data (root token + unseal keys) is saved automatically to both nodes du
 sudo cat /etc/k8s-provisioner/vault-init.json
 
 # On the storage node
-vagrant ssh storage -c 'sudo cat /etc/vault.d/vault-init.json'
+incus exec storage -- cat /etc/vault.d/vault-init.json
 ```
 
 Output example:
@@ -2421,7 +2398,7 @@ vault kv patch secret/k8s-provisioner/grafana/admin password=NewPassword123
 Vault is automatically unsealed during provisioning. If the storage node is restarted, Vault will be sealed again. To unseal manually:
 
 ```bash
-vagrant ssh storage
+incus shell storage
 
 # Unseal with 3 of the 5 keys from vault-init.json
 # (VAULT_ADDR and VAULT_CACERT are preset by /etc/profile.d/vault.sh)
@@ -2513,11 +2490,11 @@ vault kv get secret/k8s-provisioner/keycloak/users/k8sadmin
 
 #### Quick access (admin)
 
-Two commands to get full cluster access from your Mac:
+Two commands to get full cluster access from the host:
 
 ```bash
 # 1. Copy the admin kubeconfig (it already points at https://192.168.56.10:6443)
-vagrant ssh controlplane -c 'sudo cat /etc/kubernetes/admin.conf' > ~/.kube/k8s-lab.conf
+incus exec controlplane -- cat /etc/kubernetes/admin.conf > ~/.kube/k8s-lab.conf
 
 # 2. Use it
 export KUBECONFIG=~/.kube/k8s-lab.conf
@@ -2573,7 +2550,7 @@ $KCADM update users/$NEW_UID/groups/$GID -r k8s -s realm=k8s -s userId=$NEW_UID 
 5. Retrieve the `kubeconfig-oidc` from Vault and send it to the user:
 
 ```bash
-vagrant ssh storage
+incus shell storage
 
 # VAULT_ADDR / VAULT_CACERT are preset by /etc/profile.d/vault.sh
 export VAULT_TOKEN=$(sudo cat /etc/vault.d/vault-init.json | grep root_token | cut -d'"' -f4)
@@ -2582,10 +2559,11 @@ vault kv get -field=config secret/k8s-provisioner/kubeconfig-oidc > /tmp/kubecon
 exit
 ```
 
-Copy to your Mac:
+Copy it to the host:
 
 ```bash
-vagrant scp storage:/tmp/kubeconfig-oidc ./kubeconfig-oidc
+incus file pull storage/tmp/kubeconfig-oidc ./kubeconfig-oidc
+incus exec storage -- rm /tmp/kubeconfig-oidc
 ```
 
 Send the `kubeconfig-oidc` file to the user.
@@ -2601,16 +2579,15 @@ Send the `kubeconfig-oidc` file to the user.
 
 ```bash
 # 1. Install kubelogin
-brew install int128/kubelogin/kubelogin   # macOS
+kubectl krew install oidc-login
 
 # 2. Resolve the lab domain via the storage node (required to reach the OIDC issuer)
-sudo mkdir -p /etc/resolver
-echo "nameserver 192.168.56.20" | sudo tee /etc/resolver/lab.internal
+sudo resolvectl dns k8slab0 192.168.56.20 && sudo resolvectl domain k8slab0 '~lab.internal'
 
 # 3. Save the kubeconfig received from admin
 mkdir -p ~/.kube
 cp kubeconfig-oidc ~/.kube/k8s-lab.conf
-export KUBECONFIG=~/.kube/k8s-lab.conf   # add to ~/.zshrc to persist
+export KUBECONFIG=~/.kube/k8s-lab.conf   # add to ~/.bashrc to persist
 
 # 4. First login — opens browser at Keycloak
 kubectl get nodes
@@ -2726,10 +2703,10 @@ Match the error to the cause (setup steps in [Quick Start step 5](#5-host-setup-
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `no such host` / `ERR_NAME_NOT_RESOLVED` (also `kubectl` OIDC login: `lookup keycloak.lab.internal: no such host`) | The host does not send `lab.internal` to the lab DNS | Add the resolver rule. Check: `dig @192.168.56.20 grafana.lab.internal +short` (server) vs `dscacheutil -q host -a name grafana.lab.internal` (macOS) |
+| `no such host` / `ERR_NAME_NOT_RESOLVED` (also `kubectl` OIDC login: `lookup keycloak.lab.internal: no such host`) | The host does not send `lab.internal` to the lab DNS | Add the resolver rule. Check: `dig @192.168.56.20 grafana.lab.internal +short` (server) vs `resolvectl query grafana.lab.internal` (host) |
 | Same, only in one browser | The browser's *Secure DNS* (DNS-over-HTTPS) bypasses the system resolver | Turn off *Use secure DNS* (Brave/Chrome: `…://settings/security`); check with `brave://net-internals/#dns` |
-| `ERR_ADDRESS_UNREACHABLE`, `no route to host` (macOS), while Safari works | macOS Local Network privacy blocks the app | System Settings → Privacy & Security → Local Network → enable the app, then restart it |
-| `NET::ERR_CERT_AUTHORITY_INVALID` with no "proceed" link | CA not trusted (HSTS forbids bypassing), or the lab was recreated and the CA changed | Trust the CAs from `vagrant/certs/`; after a rebuild remove the old ones first |
+| `ERR_ADDRESS_UNREACHABLE`, `no route to host` | The `k8slab0` bridge is down or a host firewall drops it | `ip addr show k8slab0`; `incus network info k8slab0`; see "VMs have no internet access" below for Docker hosts |
+| `NET::ERR_CERT_AUTHORITY_INVALID` with no "proceed" link | CA not trusted (HSTS forbids bypassing), or the lab was recreated and the CA changed | Trust the CAs from `incus/certs/`; after a rebuild remove the old ones first |
 | **404** on one site right after visiting another | HTTP/2 connection reused across Gateways that share a certificate | Every Gateway needs its own certificate (see [Lab DNS](#lab-dns-coredns--etcd--externaldns)); clear stale connections with `brave://net-internals/#sockets` → *Flush socket pools*, or restart the browser |
 
 Quick checks from the host:
@@ -2749,16 +2726,31 @@ curl -sI https://grafana.lab.internal | head -1      # DNS + TLS trust + routing
 
 ### MetalLB IP not reachable from host
 
-```bash
-# Use the CLI tool
-./build/k8s-provisioner-darwin-arm64 vbox promisc
+The host reaches LoadBalancer IPs (`192.168.56.200-250`) through the `k8slab0` bridge;
+MetalLB answers ARP from the node holding the IP.
 
-# Or manually
-VBoxManage controlvm "Storage" nicpromisc2 allow-all
-VBoxManage controlvm "Master" nicpromisc2 allow-all
-VBoxManage controlvm "Node01" nicpromisc2 allow-all
-VBoxManage controlvm "Node02" nicpromisc2 allow-all
+```bash
+ip neigh show dev k8slab0 | grep 192.168.56.2     # MAC learned for the VIP?
+kubectl -n metallb-system logs ds/speaker | tail  # who announces it
 ```
+
+The bridge NICs keep Incus' default `security.mac_filtering=false`; turning MAC/IP
+filtering on (`incus config device set <vm> eth0 security.ipv4_filtering=true`) breaks
+MetalLB L2, since the VIP is not the VM's own address.
+
+### VMs have no internet access (apt-get hangs)
+
+Docker on the same host sets the iptables `FORWARD` policy to `DROP`, which also drops
+the Incus bridge's routed traffic. Allow the lab bridge in Docker's user chain:
+
+```bash
+sudo iptables -I DOCKER-USER -i k8slab0 -j ACCEPT
+sudo iptables -I DOCKER-USER -o k8slab0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+```
+
+(Persist them with `iptables-persistent` or your firewall tool.) Also check that another
+network on the host does not already use `192.168.56.0/24` (e.g. a leftover VirtualBox
+`vboxnet0`): `ip route | grep 192.168.56`.
 
 ### Pods stuck in Pending (control-plane taint)
 
@@ -2770,53 +2762,57 @@ kubectl taint nodes controlplane node-role.kubernetes.io/control-plane:NoSchedul
 
 ```bash
 # Check NFS server is running
-vagrant ssh storage -c 'systemctl status nfs-kernel-server'
+incus exec storage -- systemctl status nfs-kernel-server
 
 # Check exports
-vagrant ssh storage -c 'exportfs -v'
+incus exec storage -- exportfs -v
 
 # Test mount from node
-vagrant ssh node01 -c 'showmount -e 192.168.56.20'
+incus exec node01 -- showmount -e 192.168.56.20
 ```
 
-### Check VirtualBox VMs
+### Check the VMs
 
 ```bash
-# List all VMs
-./build/k8s-provisioner-darwin-arm64 vbox list
+incus list                                  # state + IPs
+incus info controlplane                     # resources, devices
+incus console storage --show-log            # boot log (VM stuck before the agent starts)
+tail -f incus/logs/node01.log               # provisioning output of one node
+```
 
-# Check promiscuous mode status
-./build/k8s-provisioner-darwin-arm64 vbox status
+### After a host reboot / `incus stop`
+
+```bash
+./incus/cluster-heal.sh     # starts the VMs, unseals Vault, waits for nodes, heals the mesh
 ```
 
 ### Clean install (reset everything)
 
 ```bash
-cd vagrant
+cd incus
 
 # Run cleanup script
 ./clean.sh
 
 # Create cluster again
-vagrant up
+./cluster-up.sh
 ```
 
 The `clean.sh` script will:
-- Destroy all Vagrant VMs
-- Remove local `.vagrant` metadata
-- Clean Vagrant temporary cache
-- Remove orphan VMs from VirtualBox
-- Optionally remove the box to download fresh
+- Delete the lab VMs (`incus delete --force`)
+- Remove the local `logs/` and `certs/`
+- Remove the `k8s-lab` profile and the `k8slab0` bridge
+- Keep the cached image and the lab SSH key (`incus/.ssh/`)
 
 ## Resource Requirements
 
 | VM | Memory | CPUs | Disk | Purpose |
 |----|--------|------|------|---------|
-| Storage | 2 GB | 1 | 10 GB | NFS Server + HashiCorp Vault |
-| ControlPlane | 6 GB | 4 | 20 GB | K8s Master + Monitoring |
-| Node01 | 8 GB | 2 | 20 GB | Worker + AI Workloads (optional) |
-| Node02 | 4 GB | 2 | 20 GB | Worker |
-| **Total** | **20 GB** | **9** | **70 GB** | |
+| storage | 3 GB | 2 | 40 GB | NFS, Vault, lab DNS, SeaweedFS, Gitea |
+| controlplane | 6 GB | 4 | 40 GB | K8s control plane + Monitoring |
+| node01 | 6 GB (8 GB with Ollama) | 2 | 40 GB | Worker + AI Workloads (optional) |
+| node02 | 4 GB | 2 | 40 GB | Worker |
+| **Total** | **19 GB** | **10** | **160 GB** (thin-provisioned) | |
 
 > **Karpor + Ollama are disabled by default.** To enable them, Node01 needs the full 8GB to load the llama3.2:3b model (~4GB RAM).
 

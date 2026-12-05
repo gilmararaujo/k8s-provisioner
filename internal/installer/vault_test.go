@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/techiescamp/k8s-provisioner/internal/config"
 )
 
 const passwordCharset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$"
@@ -40,4 +41,27 @@ func TestGeneratePassword_Unique(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NotEqual(t, a, b, "two generated passwords should differ")
+}
+
+func TestSSHConnFor_AuthOrder(t *testing.T) {
+	// Explicit key wins over everything.
+	env, opts, user, pw := sshConnFor(&config.Config{Provisioning: config.ProvisioningConfig{
+		SSHKeyPath: "/k", SSHPassword: "p",
+	}})
+	require.Empty(t, env)
+	require.Contains(t, opts, "-i /k")
+	require.Equal(t, "lab", user)
+	require.False(t, pw)
+
+	// Then an explicit password (sshpass).
+	env, _, _, pw = sshConnFor(&config.Config{Provisioning: config.ProvisioningConfig{SSHPassword: "p"}})
+	require.Equal(t, "sshpass -p 'p' ", env)
+	require.True(t, pw)
+
+	// Nothing configured: never a hard-coded password. The lab key when present
+	// (not on a dev machine), otherwise non-interactive plain ssh.
+	env, opts, _, pw = sshConnFor(&config.Config{})
+	require.Empty(t, env)
+	require.False(t, pw)
+	require.NotContains(t, opts, "sshpass")
 }

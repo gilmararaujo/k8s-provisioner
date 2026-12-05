@@ -337,23 +337,35 @@ func (v *VaultInstaller) sshConn() (env, opts, user string, usesPassword bool) {
 	return sshConnFor(v.config)
 }
 
+// DefaultSSHKeyPath is the lab's node-to-node key, pushed by incus/cluster-up.sh.
+// Used when neither provisioning.ssh_key_path nor provisioning.ssh_password is set.
+const DefaultSSHKeyPath = "/etc/k8s-provisioner/ssh/id_ed25519"
+
+// SSHConnFor builds the SSH/SCP auth pieces for reaching another node.
+func SSHConnFor(cfg *config.Config) (env, opts, user string, usesPassword bool) {
+	return sshConnFor(cfg)
+}
+
 // sshConnFor builds the SSH/SCP auth pieces for reaching another node, honoring
-// provisioning config. Prefers key-based auth; falls back to a password (default:
-// the Vagrant box credential). Uses StrictHostKeyChecking=accept-new (trust on
-// first use, reject key changes) rather than disabling host-key checking entirely.
+// provisioning config, in this order: ssh_key_path, ssh_password, then the lab
+// key at DefaultSSHKeyPath when present, else plain ssh (agent/default keys).
+// Uses StrictHostKeyChecking=accept-new (trust on first use, reject key
+// changes) rather than disabling host-key checking entirely.
 // usesPassword reports whether sshpass is needed (so the caller can install it).
 func sshConnFor(cfg *config.Config) (env, opts, user string, usesPassword bool) {
 	p := cfg.Provisioning
 	user = cfg.SSHUser()
 	opts = "-o StrictHostKeyChecking=accept-new"
-	if p.SSHKeyPath != "" {
+	switch {
+	case p.SSHKeyPath != "":
 		return "", opts + " -i " + p.SSHKeyPath, user, false
+	case p.SSHPassword != "":
+		return fmt.Sprintf("sshpass -p '%s' ", p.SSHPassword), opts, user, true
+	case executor.FileExists(DefaultSSHKeyPath):
+		return "", opts + " -i " + DefaultSSHKeyPath, user, false
+	default:
+		return "", opts + " -o BatchMode=yes", user, false
 	}
-	pw := p.SSHPassword
-	if pw == "" {
-		pw = "vagrant"
-	}
-	return fmt.Sprintf("sshpass -p '%s' ", pw), opts, user, true
 }
 
 func (v *VaultInstaller) loadRootToken() (string, error) {

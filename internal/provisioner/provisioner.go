@@ -3,6 +3,7 @@ package provisioner
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -16,8 +17,14 @@ import (
 const (
 	nodeReadyTimeout      = 5 * time.Minute
 	apiServerReadyTimeout = 5 * time.Minute
+	joinCommandTimeout    = 20 * time.Minute // controlplane init + relay by incus/cluster-up.sh
 	defaultPollInterval   = 10 * time.Second
 )
+
+// joinCommandFile holds the kubeadm join command (a bootstrap token, so 0600).
+// The controlplane writes it at the end of InitCluster; incus/cluster-up.sh
+// copies it to the same path on every worker, where JoinWorker waits for it.
+const joinCommandFile = "/etc/k8s-provisioner/join-command.sh"
 
 type Provisioner struct {
 	config  *config.Config
@@ -268,17 +275,8 @@ func (p *Provisioner) InitCluster() error {
 	}
 
 	fmt.Println("\n>>> Configuring kubectl...")
-	cmds := []string{
-		"mkdir -p /home/vagrant/.kube",
-		"cp /etc/kubernetes/admin.conf /home/vagrant/.kube/config",
-		"chown -R vagrant:vagrant /home/vagrant/.kube",
-		"mkdir -p /root/.kube",
-		"cp /etc/kubernetes/admin.conf /root/.kube/config",
-	}
-	for _, cmd := range cmds {
-		if _, err := p.exec.RunShell(cmd); err != nil {
-			return err
-		}
+	if err := p.configureKubectl(); err != nil {
+		return err
 	}
 
 	fmt.Println("\n>>> Hardening etcd data directory ownership (CIS 1.1.12)...")
@@ -315,10 +313,8 @@ func (p *Provisioner) InitCluster() error {
 	}
 
 	fmt.Println("\n>>> Generating join command...")
-	if _, err := p.exec.RunShell("kubeadm token create --print-join-command > /vagrant/join-command.sh"); err != nil {
-		return err
-	}
-	if _, err := p.exec.RunShell("chmod +x /vagrant/join-command.sh"); err != nil {
+	if _, err := p.exec.RunShell(fmt.Sprintf(
+		"umask 077 && kubeadm token create --print-join-command > %[1]s.tmp && mv %[1]s.tmp %[1]s", joinCommandFile)); err != nil {
 		return err
 	}
 
@@ -703,27 +699,67 @@ func (p *Provisioner) JoinWorker() error {
 		return err
 	}
 
-	// Try to use join command file first
-	if executor.FileExists("/vagrant/join-command.sh") {
-		fmt.Println("\n>>> Using join command from shared file...")
-		return p.exec.RunShellWithOutput("bash /vagrant/join-command.sh")
+	// The join command relayed from the controlplane (incus/cluster-up.sh).
+	fmt.Printf("\n>>> Waiting for the join command (%s)...\n", joinCommandFile)
+	if p.waitForFile(joinCommandFile, joinCommandTimeout) {
+		fmt.Println("\n>>> Using the relayed join command...")
+		return p.exec.RunShellWithOutput("bash " + joinCommandFile)
 	}
 
-	// Fallback: get join command via SSH
-	fmt.Println("\n>>> Getting join command via SSH...")
-	if _, err := p.exec.RunShell("apt-get install -y sshpass"); err != nil {
-		return err
+	// Fallback: ask the controlplane over SSH (provisioning.* credentials).
+	fmt.Println("\n>>> No relayed join command; getting one via SSH...")
+	env, opts, user, usesPassword := installer.SSHConnFor(cfg)
+	if usesPassword {
+		if _, err := p.exec.RunShell("apt-get install -y sshpass"); err != nil {
+			return err
+		}
 	}
-
-	joinCmd := fmt.Sprintf("sshpass -p 'vagrant' ssh -o StrictHostKeyChecking=no vagrant@%s 'sudo kubeadm token create --print-join-command'",
-		cfg.Network.ControlPlaneIP)
-
-	out, err := p.exec.RunShell(joinCmd)
+	out, err := p.exec.RunShell(fmt.Sprintf("%sssh %s %s@%s 'sudo kubeadm token create --print-join-command'",
+		env, opts, user, cfg.Network.ControlPlaneIP))
 	if err != nil {
 		return err
 	}
 
 	return p.exec.RunShellWithOutput(out)
+}
+
+// configureKubectl gives root and the lab user (provisioning.ssh_user, when it
+// exists on this node) the admin kubeconfig.
+func (p *Provisioner) configureKubectl() error {
+	cmds := []string{
+		"mkdir -p /root/.kube",
+		"cp /etc/kubernetes/admin.conf /root/.kube/config",
+	}
+	user := p.config.SSHUser()
+	if home, err := p.exec.RunShell(fmt.Sprintf("getent passwd %s | cut -d: -f6", user)); err == nil && strings.HasPrefix(home, "/") {
+		cmds = append(cmds,
+			fmt.Sprintf("mkdir -p %s/.kube", home),
+			fmt.Sprintf("cp /etc/kubernetes/admin.conf %s/.kube/config", home),
+			fmt.Sprintf("chown -R %[1]s:%[1]s %[2]s/.kube", user, home),
+		)
+	}
+	for _, cmd := range cmds {
+		if _, err := p.exec.RunShell(cmd); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// waitForFile reports whether path exists (non-empty) within timeout.
+func (p *Provisioner) waitForFile(path string, timeout time.Duration) bool {
+	if p.dryRun {
+		fmt.Printf("[dry-run] skip waiting for %s\n", path)
+		return true
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if info, err := os.Stat(path); err == nil && info.Size() > 0 {
+			return true
+		}
+		time.Sleep(defaultPollInterval)
+	}
+	return false
 }
 
 func (p *Provisioner) waitForNode(name string, timeout time.Duration) error {
@@ -812,14 +848,12 @@ func (p *Provisioner) printSuccess() {
 	fmt.Println("\n" + strings.Repeat("=", 50))
 	fmt.Println("   Control plane configured successfully!")
 	fmt.Println(strings.Repeat("=", 50))
-	fmt.Println("\nTo access the cluster from your machine (run from the vagrant/ directory):")
-	fmt.Println("\n  1. Copy kubeconfig:")
-	fmt.Printf("     vagrant ssh controlplane -c 'sudo cat /etc/kubernetes/admin.conf' > ~/.kube/config-lab\n")
-	fmt.Println("\n  2. Adjust server IP:")
-	fmt.Printf("     sed -i.bak 's/127.0.0.1/%s/' ~/.kube/config-lab   # works with GNU and BSD/macOS sed\n", cfg.Network.ControlPlaneIP)
-	fmt.Println("\n  3. Use the config:")
+	fmt.Println("\nTo access the cluster from your machine:")
+	fmt.Printf("\n  1. Copy kubeconfig (server is already https://%s:6443):\n", cfg.Network.ControlPlaneIP)
+	fmt.Println("     incus exec controlplane -- cat /etc/kubernetes/admin.conf > ~/.kube/config-lab")
+	fmt.Println("\n  2. Use the config:")
 	fmt.Println("     export KUBECONFIG=~/.kube/config-lab")
-	fmt.Println("\n  4. Test:")
+	fmt.Println("\n  3. Test:")
 	fmt.Println("     kubectl get nodes")
 	fmt.Printf("\nMetalLB IP Range: %s\n", cfg.Network.MetalLBRange)
 }

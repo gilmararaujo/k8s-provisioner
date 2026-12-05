@@ -21,7 +21,7 @@ linters:
   settings:
     gosec:
       excludes:
-        # Subprocess with variable - vboxManage path is determined by code, not user input
+        # Subprocess with variable - commands are built by code from validated config, not user input
         - G204
         # File path as variable - utility functions that need dynamic paths
         - G304

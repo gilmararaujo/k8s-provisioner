@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Gitea on the storage node: a self-hosted git forge that lives OUTSIDE the
 # cluster (like Vault, SeaweedFS, NFS and CoreDNS), so repositories, the built-in
-# container registry and CI history survive a `vagrant destroy` of the cluster.
+# container registry and CI history survive a rebuild of the cluster nodes (incus delete).
 # It is the source side of the lab's CI/CD loop — git host + OCI registry +
 # Gitea Actions (GitHub-Actions-compatible) in one lightweight binary.
 #
@@ -35,7 +35,7 @@ TLS_CRT="$TLS_DIR/gitea.crt"
 TLS_KEY="$TLS_DIR/gitea.key"
 
 # Serve HTTPS only once the lab-CA certificate has been dropped here by the
-# `gitea` workload step (provisioner): the storage node comes up on `vagrant up`
+# `gitea` workload step (provisioner): the storage node comes up on `cluster-up.sh`
 # before the cluster/cert-manager exist, so Gitea starts on plain HTTP and is
 # later promoted to HTTPS in place. Keying off cert presence means a re-provision
 # never downgrades an already-HTTPS install back to HTTP.
@@ -151,7 +151,7 @@ fi
 chown git:git "$APP_INI"; chmod 640 "$APP_INI"
 
 # Systemd service: `gitea web` serves the UI, git-over-HTTP, the registry and the
-# Actions API on $GITEA_PORT, bound to 0.0.0.0 so the Mac and the cluster reach it.
+# Actions API on $GITEA_PORT, bound to 0.0.0.0 so the host and the cluster reach it.
 cat > /etc/systemd/system/gitea.service <<UNIT
 [Unit]
 Description=Gitea (git + container registry + Actions) — lab CI/CD source

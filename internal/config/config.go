@@ -27,7 +27,7 @@ type Config struct {
 }
 
 // BackupConfig configures the SeaweedFS S3 backup substrate on the storage node
-// (provisioned by vagrant/scripts/storage-seaweedfs.sh) and its consumers. The S3
+// (provisioned by incus/scripts/storage-seaweedfs.sh) and its consumers. The S3
 // endpoint is derived as http://<storage-node-ip>:<s3_port>.
 type BackupConfig struct {
 	S3Port  int                `yaml:"s3_port"` // SeaweedFS S3 API port (default 8333)
@@ -78,21 +78,24 @@ type VaultConfig struct {
 const DefaultVaultCACert = "/etc/k8s-provisioner/vault-ca.crt"
 
 // ProvisioningConfig controls node-to-node SSH used to transport Vault init data
-// from the controlplane to the storage node. Defaults target the Vagrant lab box;
-// override ssh_key_path (preferred) or ssh_password for non-lab environments
-// instead of relying on the hard-coded Vagrant credentials.
+// from the controlplane to the storage node. Defaults target the Incus lab: user
+// "lab" with the key incus/cluster-up.sh generates and pushes to the nodes.
+// Override ssh_key_path (preferred) or ssh_password for other environments.
 type ProvisioningConfig struct {
-	SSHUser     string `yaml:"ssh_user"`     // default: vagrant
+	SSHUser     string `yaml:"ssh_user"`     // default: lab
 	SSHPassword string `yaml:"ssh_password"` // password auth; ignored when ssh_key_path is set
 	SSHKeyPath  string `yaml:"ssh_key_path"` // private key for key-based auth (preferred)
 }
 
-// SSHUser returns the configured SSH user, defaulting to the Vagrant box user.
+// DefaultSSHUser is the lab user incus/scripts/base.sh creates on every node.
+const DefaultSSHUser = "lab"
+
+// SSHUser returns the configured SSH user, defaulting to the lab user.
 func (c *Config) SSHUser() string {
 	if c.Provisioning.SSHUser != "" {
 		return c.Provisioning.SSHUser
 	}
-	return "vagrant"
+	return DefaultSSHUser
 }
 
 type OllamaConfig struct {
@@ -137,7 +140,7 @@ type VersionsConfig struct {
 	ResourceDashboard  string `yaml:"resource_dashboard"` // upstream commit of the workload resources dashboard + rules (no release tags)
 	BlackboxExporter   string `yaml:"blackbox_exporter"`  // TLS certificate expiry probes
 	VaultKMS           string `yaml:"vault_kms"`          // vault-kubernetes-kms plugin (etcd encryption at rest)
-	Seaweedfs          string `yaml:"seaweedfs"`          // SeaweedFS S3 backup store on the storage node (read by vagrant/Vagrantfile)
+	Seaweedfs          string `yaml:"seaweedfs"`          // SeaweedFS S3 backup store on the storage node (read by incus/cluster-up.sh)
 	Velero             string `yaml:"velero"`             // Velero Helm chart version
 	VeleroPluginAWS    string `yaml:"velero_plugin_aws"`  // velero-plugin-for-aws image tag (S3/SeaweedFS object store)
 	Tetragon           string `yaml:"tetragon"`           // Tetragon Helm chart (eBPF runtime security)
@@ -195,7 +198,7 @@ type ComponentsConfig struct {
 	// Gitea: "enabled" wires the storage-node Gitea into the cluster — issues its
 	// TLS certificate from the lab CA so it serves HTTPS (git + OCI registry) and
 	// trusts that cert on the nodes; "none" (or empty) leaves Gitea on plain HTTP.
-	// The Gitea binary itself is always provisioned on the storage node by Vagrant.
+	// The Gitea binary itself is always provisioned on the storage node by incus/cluster-up.sh.
 	Gitea string `yaml:"gitea"`
 
 	// CICDRunner: "enabled" deploys the in-cluster Gitea Actions runner
@@ -352,6 +355,9 @@ func (c *Config) Validate() error {
 	if err := validateSSHPassword(c.Provisioning.SSHPassword); err != nil {
 		errors = append(errors, fmt.Sprintf("provisioning.ssh_password: %v", err))
 	}
+	if u := c.Provisioning.SSHUser; u != "" && !sshUserRe.MatchString(u) {
+		errors = append(errors, fmt.Sprintf("provisioning.ssh_user '%s' is not a valid Linux user name", u))
+	}
 
 	// Nodes validation
 	errors = append(errors, validateNodes(c.Nodes)...)
@@ -427,12 +433,16 @@ func hasControlPlaneNode(nodes []NodeConfig) bool {
 	return false
 }
 
+// sshUserRe matches a portable Linux user name. provisioning.ssh_user ends up in
+// shell commands (ssh user@host, chown), so anything else is rejected.
+var sshUserRe = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+
 // validateSSHPassword rejects shell-dangerous characters in the SSH password.
 // The password is interpolated into `sshpass -p '<pw>'` and handed to `sh -c`
 // (internal/installer/vault.go), so a single quote breaks out of the quoting and
 // allows command injection; the other characters are rejected as defense in depth
 // and because they also defeat the credential scrubbing applied to log output.
-// Empty is allowed (key-based auth, or the Vagrant default, is used instead).
+// Empty is allowed (key-based auth with the lab key is used instead).
 func validateSSHPassword(pw string) error {
 	if strings.ContainsAny(pw, "'`$;\n\r") {
 		return fmt.Errorf("must not contain any of ' ` $ ; or newlines " +
@@ -679,7 +689,7 @@ func (c *Config) ArgoCDEnabled() bool {
 
 // GiteaEnabled reports whether the storage-node Gitea should be wired into the
 // cluster: issued a lab-CA TLS certificate (HTTPS for git + the OCI registry)
-// and trusted on the nodes. The Gitea binary is always provisioned by Vagrant.
+// and trusted on the nodes. The Gitea binary is always provisioned by incus/cluster-up.sh.
 func (c *Config) GiteaEnabled() bool {
 	return c.Components.Gitea == "enabled"
 }

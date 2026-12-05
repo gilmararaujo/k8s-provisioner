@@ -19,8 +19,6 @@ var (
 // Commands that don't require config
 var noConfigCommands = map[string]bool{
 	"version":   true,
-	"vbox":      true,
-	"promisc":   true,
 	"status":    true,
 	"list":      true,
 	"help":      true,

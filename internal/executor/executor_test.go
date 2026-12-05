@@ -167,8 +167,8 @@ func TestScrub(t *testing.T) {
 	}{
 		{
 			name: "redacts sshpass password",
-			in:   "sshpass -p 'vagrant' scp file vagrant@host:/tmp/x",
-			want: "sshpass -p '***' scp file vagrant@host:/tmp/x",
+			in:   "sshpass -p 's3cret' scp file lab@host:/tmp/x",
+			want: "sshpass -p '***' scp file lab@host:/tmp/x",
 		},
 		{
 			name: "redacts vault token header",

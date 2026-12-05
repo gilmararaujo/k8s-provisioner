@@ -9,7 +9,7 @@ import (
 // storageNodeJob is the Prometheus job for node_exporter on the storage node,
 // which backs every PersistentVolume over NFS. The Storage dashboard section
 // and the storage alerts select on it. node_exporter is installed on the
-// storage node by vagrant/scripts/storage-node-exporter.sh.
+// storage node by incus/scripts/storage-node-exporter.sh.
 const storageNodeJob = "storage-node"
 
 // installStorageNodeMonitoring scrapes node_exporter on the storage node and

@@ -17,9 +17,9 @@ Karpor is a Kubernetes Explorer that provides intelligent search and insight cap
 ### Via Istio Ingress (recommended)
 
 ```bash
-# Resolved by the lab DNS on the storage node (README "Lab DNS"); one-time on macOS:
-#   echo "nameserver 192.168.56.20" | sudo tee /etc/resolver/lab.internal
-open https://karpor.lab.internal
+# Resolved by the lab DNS on the storage node (README "Lab DNS"); one-time on the host:
+#   sudo resolvectl dns k8slab0 192.168.56.20 && sudo resolvectl domain k8slab0 '~lab.internal'
+xdg-open https://karpor.lab.internal
 ```
 
 ### Via Port Forward (alternative)

@@ -91,9 +91,10 @@ net.ipv4.ip_forward                 = 1`
 }
 
 func (p *Provisioner) configureDNS() error {
-	// VirtualBox NAT DHCP advertises the host's home router IP as DNS, which is
-	// unreachable from inside the 10.0.2.x NAT network. Override with public resolvers,
-	// prevent dhcpcd from overwriting on renewal, and lock the file with chattr.
+	// Pin the node resolvers (lab DNS first, public resolvers as fallback) instead
+	// of whatever DHCP or systemd-resolved advertise: replace the file (often a
+	// symlink to the resolved stub), keep dhcpcd from rewriting it on renewal,
+	// and lock it with chattr.
 	if _, err := p.exec.RunShell("chattr -i /etc/resolv.conf 2>/dev/null; rm -f /etc/resolv.conf"); err != nil {
 		return err
 	}
@@ -103,7 +104,7 @@ func (p *Provisioner) configureDNS() error {
 	if _, err := p.exec.RunShell("chattr +i /etc/resolv.conf"); err != nil {
 		return err
 	}
-	_, err := p.exec.RunShell(`grep -q 'nohook resolv.conf' /etc/dhcpcd.conf 2>/dev/null || echo 'nohook resolv.conf' >> /etc/dhcpcd.conf`)
+	_, err := p.exec.RunShell(`[ ! -f /etc/dhcpcd.conf ] || grep -q 'nohook resolv.conf' /etc/dhcpcd.conf || echo 'nohook resolv.conf' >> /etc/dhcpcd.conf`)
 	return err
 }
 
