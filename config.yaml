@@ -92,10 +92,15 @@ backup:
   s3_port: 8333
   buckets:
     etcd: "etcd-backups"      # etcd snapshots (control-plane DR)
+    vault: "vault-backups"    # Vault file-backend snapshots (DR; holds the etcd KMS key)
     velero: "velero"          # Velero resource + PV-data backups
   etcd:
     enabled: true             # install the control-plane etcd snapshot timer
     schedule: "*-*-* 02:00:00"  # systemd OnCalendar: daily at 02:00 (lab timezone)
+    retention_days: 7         # prune snapshots older than this (locally and in S3)
+  vault:
+    enabled: true             # snapshot Vault off the storage node (etcd restore needs the Transit key)
+    schedule: "*-*-* 02:30:00"  # systemd OnCalendar: daily at 02:30 (offset from the etcd timer)
     retention_days: 7         # prune snapshots older than this (locally and in S3)
   velero:
     enabled: true             # install Velero (cluster resource + PV-data backups)

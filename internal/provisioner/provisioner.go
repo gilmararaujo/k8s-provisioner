@@ -574,6 +574,17 @@ func (p *Provisioner) backupSteps() []workloadStep {
 				return installer.NewVelero(c, e)
 			},
 		},
+		{
+			// Vault snapshot backup (DR): the etcd snapshot is encrypted under a
+			// Vault Transit key, so Vault must be restorable within the same RTO and
+			// off the storage node. Runs last — its initial validation run briefly
+			// seals Vault, so it stays clear of installers that read secrets.
+			// Not fatal — a failure skips scheduled Vault snapshots rather than aborting.
+			enabled: (*config.Config).VaultBackupEnabled,
+			build: func(c *config.Config, e executor.CommandExecutor) installer.Installer {
+				return installer.NewVaultBackup(c, e)
+			},
+		},
 	}
 }
 
