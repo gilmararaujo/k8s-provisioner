@@ -46,16 +46,23 @@ aws --endpoint-url "$S3_ENDPOINT" s3 cp "${LOCAL_DIR}/${SNAP}" "s3://${S3_BUCKET
 # hiccup must not fail the unit. Filenames carry a YYYYMMDD prefix, so the cutoff
 # is a plain integer compare — no parsing of `ls` dates.
 prune() {
-  local cutoff key d
+  local cutoff key d f
   cutoff=$(date -d "-${RETENTION_DAYS} days" +%Y%m%d)
   find "$LOCAL_DIR" -name 'etcd-*.db' -type f | while read -r f; do
     d=$(basename "$f" | sed -n 's/^etcd-\([0-9]\{8\}\)-.*/\1/p')
-    [ -n "$d" ] && [ "$d" -lt "$cutoff" ] && rm -f "$f" && echo "  pruned local $f"
+    if [ -n "$d" ] && [ "$d" -lt "$cutoff" ]; then
+      rm -f "$f" && echo "  pruned local $f"
+    fi
   done
+  # The S3 ls pipeline's exit status is what tells prune a real failure happened;
+  # the per-key `if` keeps a normal "nothing old enough" pass at status 0 so the
+  # caller's warning only fires on an actual error (not on every healthy run).
   aws --endpoint-url "$S3_ENDPOINT" s3 ls "s3://${S3_BUCKET}/" | awk '{print $4}' | while read -r key; do
     [ -z "$key" ] && continue
     d=$(echo "$key" | sed -n 's/^etcd-\([0-9]\{8\}\)-.*/\1/p')
-    [ -n "$d" ] && [ "$d" -lt "$cutoff" ] && aws --endpoint-url "$S3_ENDPOINT" s3 rm "s3://${S3_BUCKET}/${key}" && echo "  pruned s3 $key"
+    if [ -n "$d" ] && [ "$d" -lt "$cutoff" ]; then
+      aws --endpoint-url "$S3_ENDPOINT" s3 rm "s3://${S3_BUCKET}/${key}" && echo "  pruned s3 $key"
+    fi
   done
 }
 prune || echo "WARN: retention pass had issues (snapshot + upload still succeeded)"
