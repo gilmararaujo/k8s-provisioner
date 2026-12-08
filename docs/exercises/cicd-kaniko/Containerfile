@@ -1,0 +1,11 @@
+# Minimal example image the pipeline builds. Kaniko reads a `Containerfile`
+# (or `Dockerfile`) with identical syntax.
+FROM alpine:3.21
+
+COPY hello.sh /usr/local/bin/hello
+RUN chmod +x /usr/local/bin/hello && adduser -D -u 1000 app
+
+# Run as a non-root user to match the lab's "no root containers" posture; the
+# trivy-operator CIS audit (CIS 5.2.x) flags images that run as root.
+USER 1000
+ENTRYPOINT ["/usr/local/bin/hello"]
