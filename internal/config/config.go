@@ -33,11 +33,13 @@ type BackupConfig struct {
 	S3Port  int                `yaml:"s3_port"` // SeaweedFS S3 API port (default 8333)
 	Buckets BackupBuckets      `yaml:"buckets"`
 	Etcd    EtcdBackupConfig   `yaml:"etcd"`
+	Vault   VaultBackupConfig  `yaml:"vault"`
 	Velero  VeleroBackupConfig `yaml:"velero"`
 }
 
 type BackupBuckets struct {
 	Etcd   string `yaml:"etcd"`   // bucket for etcd snapshots (default etcd-backups)
+	Vault  string `yaml:"vault"`  // bucket for Vault snapshots (default vault-backups)
 	Velero string `yaml:"velero"` // bucket for Velero backups (default velero)
 }
 
@@ -45,6 +47,17 @@ type BackupBuckets struct {
 type EtcdBackupConfig struct {
 	Enabled       bool   `yaml:"enabled"`
 	Schedule      string `yaml:"schedule"`       // systemd OnCalendar (default daily 02:00)
+	RetentionDays int    `yaml:"retention_days"` // snapshots older than this are pruned locally and in S3
+}
+
+// VaultBackupConfig toggles the control-plane Vault snapshot timer. Vault holds
+// the Transit key that encrypts etcd's Secrets at rest, so its file-backend store
+// must be recoverable within the same RTO as the etcd snapshot — and off the
+// storage node, where both Vault and the S3 store live. See the DR drill in
+// docs/exercises/dr-storage-node.md.
+type VaultBackupConfig struct {
+	Enabled       bool   `yaml:"enabled"`
+	Schedule      string `yaml:"schedule"`       // systemd OnCalendar (default daily 02:30)
 	RetentionDays int    `yaml:"retention_days"` // snapshots older than this are pruned locally and in S3
 }
 
@@ -596,6 +609,14 @@ func (c *Config) BackupEtcdBucket() string {
 	return "etcd-backups"
 }
 
+// BackupVaultBucket returns the bucket for Vault snapshots (default vault-backups).
+func (c *Config) BackupVaultBucket() string {
+	if c.Backup.Buckets.Vault != "" {
+		return c.Backup.Buckets.Vault
+	}
+	return "vault-backups"
+}
+
 // BackupVeleroBucket returns the bucket for Velero backups (default velero).
 func (c *Config) BackupVeleroBucket() string {
 	if c.Backup.Buckets.Velero != "" {
@@ -616,6 +637,30 @@ func (c *Config) EtcdBackupSchedule() string {
 func (c *Config) EtcdBackupRetentionDays() int {
 	if c.Backup.Etcd.RetentionDays > 0 {
 		return c.Backup.Etcd.RetentionDays
+	}
+	return 7
+}
+
+// VaultBackupEnabled reports whether the control-plane Vault snapshot timer should
+// be installed. Like the etcd backup it needs the storage node (which both hosts
+// Vault and runs the SeaweedFS S3 target) and Vault itself.
+func (c *Config) VaultBackupEnabled() bool {
+	return c.Backup.Vault.Enabled && c.StorageIP() != "" && c.Vault.Enabled
+}
+
+// VaultBackupSchedule returns the systemd OnCalendar expression (default daily
+// 02:30 — offset from the etcd timer so the two do not hit the storage node at once).
+func (c *Config) VaultBackupSchedule() string {
+	if c.Backup.Vault.Schedule != "" {
+		return c.Backup.Vault.Schedule
+	}
+	return "*-*-* 02:30:00"
+}
+
+// VaultBackupRetentionDays returns how many days of Vault snapshots to keep (default 7).
+func (c *Config) VaultBackupRetentionDays() int {
+	if c.Backup.Vault.RetentionDays > 0 {
+		return c.Backup.Vault.RetentionDays
 	}
 	return 7
 }
