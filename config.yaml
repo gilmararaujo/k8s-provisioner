@@ -72,6 +72,7 @@ versions:
   trivy: "0.69.3"                # Trivy CLI fetched into the runner (shift-left image vulnerability scan)
   cosign: "3.1.5"               # cosign CLI fetched into the runner (image signing + scan attestation)
   trivy_operator: "0.38.1"       # trivy-operator Helm chart (continuous CIS benchmark; app v0.36.1)
+  gvisor: "20260914.0"           # gVisor dated release (runsc). PINNED: CRI-O 1.37.x vendors containerd 1.7.x (shim bootstrap v2); releases from ~2026-11 ship a v3 shim that CRI-O can't start ("unsupported shim version (3)"). 20260914.0 is verified working; re-test before bumping.
   resource_dashboard: "982c301aaeb251c07c75476922c80a8090b05e35"  # workload resources dashboard + rules: upstream commit (no release tags)
 
 network:
@@ -140,6 +141,7 @@ components:
   gitea: "enabled"                # Options: enabled, none (wire storage Gitea into the cluster: lab-CA TLS so git+registry serve HTTPS, trusted on the nodes)
   cicd_runner: "enabled"          # Options: enabled, none (in-cluster Gitea Actions runner + Kaniko builds; requires gitea: enabled)
   cis_scanner: "trivy-operator"   # Options: trivy-operator, none (continuous CIS benchmark via trivy-operator → ClusterComplianceReport + Prometheus/dashboard)
+  sandbox: "gvisor"               # Options: gvisor, none (installs runsc on every node + a "gvisor" RuntimeClass; pods opt in with runtimeClassName: gvisor for a userspace kernel sandbox — systrap platform, no nested KVM)
 
 # Karpor AI configuration (optional)
 # When backend is "ollama", Ollama will be installed inside the cluster automatically

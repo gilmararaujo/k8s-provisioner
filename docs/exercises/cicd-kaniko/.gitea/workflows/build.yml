@@ -1,0 +1,134 @@
+# Reference CI pipeline for the lab's self-hosted loop:
+#   git push -> Gitea Actions -> act_runner (host mode) -> UNPRIVILEGED Kaniko pod
+#   -> Trivy scan -> cosign sign.
+#
+# Why Kaniko (and not Buildah/BuildKit/Podman): on this CRI-O 1.37 + Debian lab,
+# a "real" container builder needs a nested user namespace + an overlayfs mount,
+# and BOTH are denied to unprivileged pods here (validated: Buildah only builds
+# with privileged:true). Kaniko snapshots the filesystem in-process and uses none
+# of those kernel primitives, so it builds in a fully unprivileged pod. That is
+# the whole reason the in-cluster builder exists -- see docs/exercises/cicd-kaniko.md.
+#
+# Drop this into YOUR app repo on the lab Gitea as .gitea/workflows/build.yml.
+# Prereqs (created by the provisioner when gitea + cicd_runner are enabled):
+# the `cicd` namespace, the `act-runner` SA/RBAC (may create pods), the `lab-ca`
+# ConfigMap (ca.crt), the Vault-synced `gitea-ci` Secret (username/password/config.json),
+# and trivy + cosign on the runner's PATH.
+name: build-scan-sign
+
+on:
+  push:
+    branches: [main]
+
+env:
+  REGISTRY: gitea.lab.internal:3000   # Gitea serves git AND the OCI registry on the same host
+  IMAGE: ${{ github.repository }}      # owner/repo
+  SHA: ${{ github.sha }}
+
+jobs:
+  build:
+    runs-on: lab   # the in-cluster act_runner (host mode, no Docker daemon)
+    steps:
+      - name: Build + push (unprivileged Kaniko pod)
+        shell: sh
+        run: |
+          set -eu
+          REF="${REGISTRY}/${IMAGE}:${SHA}"
+          POD="kaniko-$(echo "${SHA}" | cut -c1-12)"
+
+          kubectl apply -f - <<YAML
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: ${POD}
+            namespace: cicd
+            labels: { app: kaniko }
+          spec:
+            restartPolicy: Never
+            serviceAccountName: act-runner
+            # Needed only for the Chainguard image on cgr.dev (see the exercise doc).
+            # Remove this and use the gcr.io image below for a no-auth build.
+            imagePullSecrets:
+            - name: cgr-pull
+            securityContext:
+              runAsUser: 0
+            initContainers:
+            # Stage the repo into an emptyDir the Kaniko container reads as context.
+            - name: clone
+              image: docker.io/alpine/git:latest   # pin a real tag for the lab
+              env:
+              - { name: REPO, value: "${IMAGE}" }
+              - { name: SHA,  value: "${SHA}" }
+              - { name: REG,  value: "${REGISTRY}" }
+              command: ["sh","-ceu"]
+              args:
+              - |
+                git config --global http.sslCAInfo /certs/ca.crt
+                git config --global credential.helper \
+                  '!f(){ echo "username=\$(cat /ci/username)"; echo "password=\$(cat /ci/password)"; }; f'
+                git clone "https://\${REG}/\${REPO}.git" /workspace
+                cd /workspace && git checkout -q "\${SHA}"
+              volumeMounts:
+              - { name: ci,        mountPath: /ci,    readOnly: true }
+              - { name: lab-ca,    mountPath: /certs, readOnly: true }
+              - { name: workspace, mountPath: /workspace }
+            containers:
+            - name: kaniko
+              # Chainguard fork (maintained). No-auth fallback: gcr.io/kaniko-project/executor:latest
+              image: cgr.dev/chainguard/kaniko:latest
+              # VALIDATED unprivileged: no privileged, no SYS_ADMIN, no userns.
+              securityContext:
+                runAsUser: 0
+                allowPrivilegeEscalation: false
+                seccompProfile: { type: RuntimeDefault }
+              env:
+              - { name: DOCKER_CONFIG, value: "/kaniko/.docker" }
+              args:
+              - "--context=dir:///workspace"
+              - "--dockerfile=Containerfile"
+              - "--destination=${REF}"
+              - "--registry-certificate=${REGISTRY}=/certs/ca.crt"
+              - "--verbosity=info"
+              volumeMounts:
+              - { name: workspace, mountPath: /workspace }
+              - { name: lab-ca,    mountPath: /certs, readOnly: true }
+              - { name: docker,    mountPath: /kaniko/.docker, readOnly: true }
+            volumes:
+            - name: workspace
+              emptyDir: {}
+            - name: lab-ca
+              configMap: { name: lab-ca }            # ca.crt (created by the runner installer)
+            - name: ci
+              secret: { secretName: gitea-ci }        # VSO-synced from Vault
+            - name: docker
+              secret:
+                secretName: gitea-ci
+                items:
+                - { key: config.json, path: config.json }
+          YAML
+
+          kubectl wait --for=condition=Ready "pod/${POD}" -n cicd --timeout=120s || true
+          kubectl logs -f "pod/${POD}" -n cicd -c kaniko || true
+
+          i=0; phase=""
+          while [ "$i" -lt 180 ]; do
+            phase=$(kubectl get "pod/${POD}" -n cicd -o jsonpath='{.status.phase}' 2>/dev/null || echo "")
+            case "$phase" in Succeeded|Failed) break ;; esac
+            i=$((i + 1)); sleep 2
+          done
+          kubectl delete "pod/${POD}" -n cicd --ignore-not-found >/dev/null 2>&1 || true
+          [ "$phase" = "Succeeded" ]
+
+      - name: Scan (fail on CRITICAL)
+        shell: sh
+        run: |
+          set -eu
+          REF="${REGISTRY}/${IMAGE}:${SHA}"
+          trivy image --severity CRITICAL --exit-code 1 --no-progress "${REF}"
+
+      - name: Sign (cosign, Vault key)
+        shell: sh
+        run: |
+          set -eu
+          REF="${REGISTRY}/${IMAGE}:${SHA}"
+          cosign sign --yes --key /cosign/cosign.key "${REF}"
