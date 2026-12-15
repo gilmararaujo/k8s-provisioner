@@ -548,6 +548,16 @@ func (p *Provisioner) securitySteps() []workloadStep {
 				return installer.NewTrivyOperator(c, e)
 			},
 		},
+		{
+			// gVisor sandbox: applies the "gvisor" RuntimeClass cluster-wide. The
+			// runsc binary and CRI-O handler are installed per node by
+			// InstallCommon. Not fatal — a failure skips the sandbox RuntimeClass
+			// rather than aborting the run.
+			enabled: (*config.Config).GVisorEnabled,
+			build: func(c *config.Config, e executor.CommandExecutor) installer.Installer {
+				return installer.NewGVisor(c, e)
+			},
+		},
 	}
 }
 

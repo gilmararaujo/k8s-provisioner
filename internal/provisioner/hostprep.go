@@ -30,6 +30,7 @@ func (p *Provisioner) InstallCommon() error {
 		{"Configuring DNS", p.configureDNS},
 		{"Installing dependencies", p.installDependencies},
 		{"Installing CRI-O", p.installCRIO},
+		{"Installing gVisor (runsc) sandbox runtime", p.installGVisor},
 		{"Installing Kubernetes tools", p.installKubernetesTools},
 	}
 
@@ -162,6 +163,69 @@ func (p *Provisioner) installCRIO() error {
 		return err
 	}
 
+	return nil
+}
+
+// installGVisor installs the gVisor (runsc) sandbox runtime and registers it as
+// a CRI-O runtime handler named "runsc", so workloads can opt in through the
+// "gvisor" RuntimeClass (created later, cluster-wide, by the GVisor installer).
+// It pins the dated release from config and verifies the tarball's SHA-512.
+//
+// The sandbox runs on the systrap platform, which executes entirely in userspace
+// and needs no nested KVM — the only platform that works inside the lab VMs.
+// gVisor on CRI-O is best-effort: any failure here logs a warning and leaves the
+// node on the default runc runtime rather than aborting provisioning.
+func (p *Provisioner) installGVisor() error {
+	if !p.config.GVisorEnabled() {
+		fmt.Println("gVisor disabled (components.sandbox != gvisor); skipping")
+		return nil
+	}
+
+	// Download and verify the release tarball (runsc + containerd-shim-runsc-v1 +
+	// the gvisor-bin helpers) and extract them into /usr/local/bin.
+	script := fmt.Sprintf(`set -e
+apt-get install -y zstd
+mkdir -p /etc/containerd /etc/crio/crio.conf.d
+ARCH=$(uname -m)
+URL=https://storage.googleapis.com/gvisor/releases/release/%s/${ARCH}
+cd /tmp
+curl -fsSL --connect-timeout 10 --max-time 300 -O ${URL}/gvisor.tar.zstd
+curl -fsSL --connect-timeout 10 --max-time 60 -O ${URL}/gvisor.tar.zstd.sha512
+sha512sum -c gvisor.tar.zstd.sha512
+tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
+chmod 0755 /usr/local/bin/runsc /usr/local/bin/containerd-shim-runsc-v1
+rm -f gvisor.tar.zstd gvisor.tar.zstd.sha512`, p.config.Versions.GVisor)
+	if _, err := p.exec.RunShell(script); err != nil {
+		fmt.Printf("Warning: gVisor download/verify failed (%v); node stays on runc\n", err)
+		return nil
+	}
+
+	// runsc shim config: pin the systrap platform so no nested KVM is needed.
+	runscToml := "binary_name = \"/usr/local/bin/runsc\"\n" +
+		"grouping = true\n" +
+		"[runsc_config]\n" +
+		"  platform = \"systrap\"\n"
+	if err := p.writeFile("/etc/containerd/runsc.toml", runscToml); err != nil {
+		fmt.Printf("Warning: could not write runsc.toml (%v); node stays on runc\n", err)
+		return nil
+	}
+
+	// CRI-O runtime handler "runsc" (opt-in; runc stays the default runtime).
+	crioDropIn := "[crio.runtime.runtimes.runsc]\n" +
+		"runtime_path = \"/usr/local/bin/containerd-shim-runsc-v1\"\n" +
+		"runtime_config_path = \"/etc/containerd/runsc.toml\"\n" +
+		"runtime_type = \"vm\"\n" +
+		"runtime_root = \"/run/runsc\"\n"
+	if err := p.writeFile("/etc/crio/crio.conf.d/99-gvisor.conf", crioDropIn); err != nil {
+		fmt.Printf("Warning: could not write CRI-O gVisor drop-in (%v); node stays on runc\n", err)
+		return nil
+	}
+
+	if _, err := p.exec.Run("systemctl", "restart", "crio"); err != nil {
+		fmt.Printf("Warning: could not restart CRI-O after gVisor config (%v)\n", err)
+		return nil
+	}
+	fmt.Println("gVisor installed: runsc handler registered (systrap platform); use runtimeClassName: gvisor")
 	return nil
 }
 

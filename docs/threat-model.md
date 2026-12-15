@@ -133,6 +133,7 @@ policy-controller deferred).
 | Technique | Control | Status |
 |---|---|---|
 | Privileged container / `allowPrivilegeEscalation` | config-audit (CIS 5.2.x) continuous | Detected (not blocked) |
+| Container escape via kernel/syscall abuse | gVisor (runsc) sandbox interposes a userspace kernel — opt-in per workload via `runtimeClassName: gvisor` | Prevented (opt-in) |
 | Token-extension abuse | `service-account-extend-token-expiration=false` (projected tokens refresh) | Prevented |
 | Control-plane pprof as a foothold | `profiling=false` on apiserver/cm/scheduler | Prevented |
 
@@ -194,6 +195,13 @@ Prioritised by how much they move the needle for this lab.
 5. **Runtime enforcement is mostly detect-only.** Tetragon enforces just the one
    podSelector-gated policy (correctly, to avoid locking out host processes). →
    Grow the allow-list `TracingPolicy` set for specific workloads as needed.
+6. **Sandboxing is opt-in, not default.** gVisor (runsc) is installed on every
+   node and exposed as the `gvisor` RuntimeClass, but a workload only runs
+   sandboxed when it sets `runtimeClassName: gvisor` — everything else uses runc.
+   This is deliberate (not every workload is gVisor-compatible, and the systrap
+   platform adds syscall overhead), and it is what makes the escape exercise in
+   `docs/exercises/gvisor-escape.md` possible (same pod, with and without the
+   RuntimeClass). → For a sensitive tenant, make `gvisor` the namespace default.
 
 ---
 

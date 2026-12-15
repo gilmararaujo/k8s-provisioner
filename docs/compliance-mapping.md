@@ -146,6 +146,7 @@ work).
 | Cluster control | Evidence | NIST 800-53 | PCI-DSS v4 | SOC 2 | Status |
 |---|---|---|---|---|---|
 | Tetragon runtime detection + gated enforcement | TracingPolicies; events in Loki | SI-4, SI-3 | 11.5, 5.2 | CC7.2 | ✅ |
+| Workload sandboxing (gVisor/runsc, opt-in RuntimeClass) | `gvisor` RuntimeClass; `runtimeClassName: gvisor` | SC-39, SC-7, SI-16 | 2.2 | CC6.6, CC6.8 | 🔶 opt-in (per-workload) |
 | Threat model mapped to ATT&CK | `threat-model.md` | RA-3, CA-8 | 12.10 | CC3.2 | ✅ (doc) |
 | Incident response plan & drills | — (process) | IR-1, IR-4, IR-8 | 12.10 | CC7.4, CC7.5 | 🏢 |
 
